@@ -7,7 +7,7 @@ export const clientErrorSourceSchema = z.enum(["api", "tx", "render", "unhandled
 export const clientErrorBodySchema = z.object({
   source: clientErrorSourceSchema,
   message: z
-    .string({ required_error: "message is required" })
+    .string({ error: "message is required" })
     .min(1, "message cannot be empty")
     .max(500, "message must not exceed 500 characters"),
   route: z
