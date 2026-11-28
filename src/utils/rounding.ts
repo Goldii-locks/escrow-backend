@@ -6,7 +6,7 @@
  *
  * | Call site | File | Mode used | Why |
  * |---|---|---|---|
- * | `divideHalfEven` | `utils/financial_report_math.ts` | `half-even` | report sums must not accumulate directional bias |
+ * | `divRound` (`half-even`) | `utils/rounding.ts` | `half-even` | report sums must not accumulate directional bias |
  * | `calculateFeeDeductionHalfEven` | `utils/fee-deduction-calculator.ts` | `half-even` | fee/net must reconcile exactly |
  *
  * NOTE on-chain policy: the Soroban contract truncates (Rust `/` on `i128`)

@@ -112,7 +112,6 @@ Legend:
 | `src/utils/error-reporting.ts` | live | — |
 | `src/utils/fee-deduction-calculator.ts` | live | — |
 | `src/utils/fee-helper.ts` | live | — |
-| `src/utils/financial_report_math.ts` | unwired | [#718](https://github.com/Goldii-locks/escrow-backend/issues/718) |
 | `src/utils/format-error.ts` | live | — |
 | `src/utils/interest_yield_estimator.ts` | unwired | [#718](https://github.com/Goldii-locks/escrow-backend/issues/718) |
 | `src/utils/log-redaction.ts` | live | — |
