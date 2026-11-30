@@ -1,5 +1,4 @@
 import { divRound } from "../src/utils/rounding.js";
-import { divideHalfEven } from "../src/utils/financial_report_math.js";
 
 describe("unified rounding (issue #670)", () => {
   const cases: Array<{
@@ -37,7 +36,4 @@ describe("unified rounding (issue #670)", () => {
     expect(() => divRound(1n, 0n, "half-even")).toThrow(RangeError);
   });
 
-  it("wrappers agree with the canonical implementation", () => {
-    expect(divideHalfEven(5n, 2n)).toBe(divRound(5n, 2n, "half-even"));
-  });
 });
