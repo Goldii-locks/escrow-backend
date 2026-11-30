@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { ZodError, ZodSchema } from "zod";
+import { ZodError, ZodType } from "zod";
 
 type Target = "params" | "body" | "query";
 
@@ -20,7 +20,7 @@ export type ValidationErrorDetail = {
 export type OnValidationReject = (req: Request, error: ZodError) => void;
 
 export function validate(
-  schema: ZodSchema,
+  schema: ZodType,
   target: Target = "params",
   onReject?: OnValidationReject,
 ) {
@@ -29,9 +29,9 @@ export function validate(
     if (!result.success) {
       const zodError = result.error as ZodError;
       onReject?.(req, zodError);
-      
+
       // Build details array from all Zod errors
-      const details: ValidationErrorDetail[] = zodError.errors.map((err) => {
+      const details: ValidationErrorDetail[] = zodError.issues.map((err) => {
         // Use the first path element as the field name (e.g., "contractId", "index")
         const field = Array.isArray(err.path) && err.path.length > 0
           ? String(err.path[0])
@@ -41,7 +41,7 @@ export function validate(
           message: err.message,
         };
       });
-      
+
       // Send ValidationError response with details array
       res.status(400).json({
         success: false,
@@ -63,7 +63,7 @@ export function validate(
 }
 
 export function validateWithFields(
-  schema: ZodSchema,
+  schema: ZodType,
   target: Target = "params",
   onReject?: OnValidationReject,
 ) {
@@ -71,10 +71,10 @@ export function validateWithFields(
     const result = schema.safeParse(req[target]);
     if (!result.success) {
       onReject?.(req, result.error as ZodError);
-      const errors = (result.error as ZodError).errors;
+      const errors = (result.error as ZodError).issues;
 
       const fields = errors.reduce((acc, err) => {
-        const path = err.path.join(".");
+        const path = err.path.map(String).join(".");
         if (path) {
           acc[path] = err.message;
         } else {
@@ -102,7 +102,7 @@ export function validateWithFields(
       });
       return;
     }
-    
+
     if (target === "query") {
       (req as RequestWithValidatedQuery).validatedQuery = result.data;
     } else {
