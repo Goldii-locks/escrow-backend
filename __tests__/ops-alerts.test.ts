@@ -6,6 +6,7 @@ import {
   sendOpsAlert,
   setOpsAlertTransport,
   type OpsAlert,
+  type OpsAlertTransport,
 } from "../src/utils/ops-alerts.js";
 
 const originalFetch = global.fetch;
@@ -21,7 +22,7 @@ afterEach(() => {
 
 describe("sendOpsAlert (#1042)", () => {
   it("is a silent no-op when OPS_ALERT_WEBHOOK_URL is unset", () => {
-    const transport = jest.fn();
+    const transport = jest.fn<OpsAlertTransport>();
     setOpsAlertTransport(transport);
 
     sendOpsAlert({ severity: "critical", title: "no url" });
@@ -31,7 +32,7 @@ describe("sendOpsAlert (#1042)", () => {
 
   it("refuses a non-https URL and does not deliver", () => {
     process.env.OPS_ALERT_WEBHOOK_URL = "http://hooks.example.com/ops";
-    const transport = jest.fn();
+    const transport = jest.fn<OpsAlertTransport>();
     setOpsAlertTransport(transport);
 
     sendOpsAlert({ severity: "critical", title: "insecure" });
@@ -62,7 +63,7 @@ describe("sendOpsAlert (#1042)", () => {
 
   it("deduplicates identical titles within the interval", () => {
     process.env.OPS_ALERT_WEBHOOK_URL = ALERT_URL;
-    const transport = jest.fn();
+    const transport = jest.fn<OpsAlertTransport>();
     setOpsAlertTransport(transport);
 
     sendOpsAlert({ severity: "critical", title: "dup" });
@@ -74,7 +75,7 @@ describe("sendOpsAlert (#1042)", () => {
   it("re-sends the same title once the window elapses", () => {
     process.env.OPS_ALERT_WEBHOOK_URL = ALERT_URL;
     process.env.OPS_ALERT_MIN_INTERVAL_S = "900";
-    const transport = jest.fn();
+    const transport = jest.fn<OpsAlertTransport>();
     setOpsAlertTransport(transport);
 
     jest.useFakeTimers();

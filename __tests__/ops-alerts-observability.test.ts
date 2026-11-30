@@ -83,7 +83,7 @@ describe("ops alert on startup network mismatch (#1042)", () => {
       startPoller: jest.fn(),
       startReconciliationJob: jest.fn(),
       registerShutdownHandlers: jest.fn(),
-      listen: jest.fn(),
+      listen: jest.fn() as never,
       exit,
     });
 

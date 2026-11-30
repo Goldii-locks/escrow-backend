@@ -185,7 +185,7 @@ describe("deliverWebhooks honours filters (#1041)", () => {
 
     expect(results).toHaveLength(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    const body = JSON.parse((mockFetch.mock.calls[0][1] as { body: string }).body);
     expect(body.data.milestone_index).toBe(1);
   });
 
@@ -200,7 +200,7 @@ describe("deliverWebhooks honours filters (#1041)", () => {
 
     expect(results).toHaveLength(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    const body = JSON.parse((mockFetch.mock.calls[0][1] as { body: string }).body);
     expect(body.data.freelancer).toBe(PARTY_A);
   });
 

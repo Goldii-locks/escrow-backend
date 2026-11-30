@@ -81,9 +81,9 @@ describe("safeCacheSet – bounded caches (#1043)", () => {
   let errorSpy: jest.SpiedFunction<typeof logger.error>;
 
   beforeEach(() => {
-    debugSpy = jest.spyOn(logger, "debug").mockImplementation(() => undefined);
-    warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => undefined);
-    errorSpy = jest.spyOn(logger, "error").mockImplementation(() => undefined);
+    debugSpy = jest.spyOn(logger, "debug").mockImplementation(() => logger);
+    warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => logger);
+    errorSpy = jest.spyOn(logger, "error").mockImplementation(() => logger);
   });
 
   afterEach(() => {

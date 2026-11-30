@@ -206,7 +206,7 @@ export function dispatchSubscribe(
   if (input.filters !== undefined && input.filters !== null) {
     const parsedFilters = webhookFiltersSchema.safeParse(input.filters);
     if (!parsedFilters.success) {
-      const error = `Invalid filters: ${parsedFilters.error.errors
+      const error = `Invalid filters: ${parsedFilters.error.issues
         .map((issue) => issue.message)
         .join("; ")}`;
       logger.debug("webhook_dispatcher subscribe response sent", {
