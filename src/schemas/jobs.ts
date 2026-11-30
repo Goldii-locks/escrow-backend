@@ -323,7 +323,7 @@ export const buildTxBodySchema = z.object({
   // Kept as z.string (not z.enum) so type errors keep their existing
   // messages ("Expected string, received boolean").
   method: z
-    .string({ error: "method is required" })
+    .string({ error: (iss) => (iss.input === undefined ? "method is required" : undefined) })
     .min(1, "method cannot be empty")
     // Empty strings are left to .min(1) so they keep their own message.
     .refine((m) => m === "" || (BUILD_TX_ALLOWED_METHODS as readonly string[]).includes(m), {
@@ -339,7 +339,7 @@ export const buildTxBodySchema = z.object({
 /** POST /submit body */
 export const submitBodySchema = z.object({
   signedXdr: z
-    .string({ error: "signedXdr is required" })
+    .string({ error: (iss) => (iss.input === undefined ? "signedXdr is required" : "signedXdr must be a string") })
     .min(1, "signedXdr cannot be empty")
     .refine((v) => !/\s/.test(v), {
       message: "signedXdr must not contain whitespace",
@@ -443,7 +443,7 @@ export const createJobDraftBodySchema = z.object({
       z.object({
         amount: positiveAmountStringSchema("amount"),
       }),
-      { error: "milestones is required" },
+      { error: (iss) => (iss.input === undefined ? "milestones is required" : "milestones must be an array") },
     )
     .min(1, "milestones must contain at least one milestone"),
   acceptedAssets: z.array(z.string()).optional().default([]),
@@ -483,7 +483,7 @@ export const createJobDraftLegacyBodySchema = z.object({
 export const whitelistUpdateBodySchema = z.strictObject({
   token: z
     .string({
-      error: "token is required",
+      error: (iss) => (iss.input === undefined ? "token is required" : "token must be a string"),
     })
     .min(1, "token cannot be empty")
     .refine(isValidStellarContractId, {
@@ -491,7 +491,7 @@ export const whitelistUpdateBodySchema = z.strictObject({
     }),
   action: z
     .enum(["add", "remove"], {
-      error: "action is required",
+      error: (iss) => (iss.input === undefined ? "action is required" : "action must be one of: add, remove"),
     }),
   adminAddress: stellarAccountField("adminAddress"),
 });
@@ -518,7 +518,7 @@ export const updateWhitelistBodySchema = z
   .object({
     addresses: z
       .array(stellarAddressOrContractSchema, {
-        error: "addresses array is required",
+        error: (iss) => (iss.input === undefined ? "addresses array is required" : "addresses must be an array"),
       })
       .optional(),
     tokens: z

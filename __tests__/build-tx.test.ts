@@ -217,7 +217,7 @@ describe("POST /api/jobs/build-tx — request payload schema validation (#101)",
     const body = { ...VALID_BODY, args: "not-an-array" };
     const res = await request(app).post("/api/jobs/build-tx").send(body).expect(400);
     expect(res.body.success).toBe(false);
-    expect(res.body.details[0].message).toContain("Expected array, received string");
+    expect(res.body.details[0].message).toContain("expected array, received string");
   });
 
   it("returns 400 when contractId is invalid data type (number)", async () => {
@@ -233,7 +233,7 @@ describe("POST /api/jobs/build-tx — request payload schema validation (#101)",
     const body = { ...VALID_BODY, method: true };
     const res = await request(app).post("/api/jobs/build-tx").send(body as any).expect(400);
     expect(res.body.success).toBe(false);
-    expect(res.body.details[0].message).toContain("Expected string, received boolean");
+    expect(res.body.details[0].message).toContain("expected string, received boolean");
   });
 });
 
