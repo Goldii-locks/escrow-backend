@@ -1,8 +1,11 @@
 import { jest } from "@jest/globals";
+import express from "express";
 import request from "supertest";
 import type { Request, Response } from "express";
 import { createApp, assertProductionEnv, globalErrorHandler } from "../src/app.js";
 import { config } from "../src/config.js";
+import { requestLogger } from "../src/middleware/request-id.js";
+import logger from "../src/utils/logger.js";
 
 describe("assertProductionEnv (#625)", () => {
   it("does nothing outside production", () => {
@@ -131,5 +134,120 @@ describe("CONTRACT_ID live config (#1006)", () => {
     expect(config.contractId).toBe("C-LIVE-AFTER-IMPORT");
     const res = await request(createApp()).get("/health");
     expect(res.body.contract).toBe("C-LIVE-AFTER-IMPORT");
+  });
+});
+
+describe("probe request logging (#1003)", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("does not log successful /health requests at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+    const debug = jest.spyOn(logger, "debug").mockImplementation(() => logger);
+
+    await request(createApp()).get("/health").expect(200);
+
+    expect(info).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/health", status: 200 }),
+    );
+  });
+
+  it("does not log successful /ready requests at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+    const debug = jest.spyOn(logger, "debug").mockImplementation(() => logger);
+    const app = express();
+    app.use(requestLogger);
+    app.get("/ready", (_req, res) => {
+      res.status(200).json({ status: "ready" });
+    });
+
+    await request(app).get("/ready").expect(200);
+
+    expect(info).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/ready", status: 200 }),
+    );
+  });
+
+  it("logs 503 responses from /ready at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+
+    await request(createApp()).get("/ready").expect(503);
+
+    expect(info).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/ready", status: 503 }),
+    );
+  });
+
+  it("logs 500 responses from /health at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+    const app = express();
+    app.use(requestLogger);
+    app.get("/health", (_req, res) => {
+      res.status(500).json({ status: "error" });
+    });
+
+    await request(app).get("/health").expect(500);
+
+    expect(info).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/health", status: 500 }),
+    );
+  });
+
+  it("does not log successful /health requests with query parameters at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+    const debug = jest.spyOn(logger, "debug").mockImplementation(() => logger);
+
+    await request(createApp()).get("/health?probe=1").expect(200);
+
+    expect(info).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/health?probe=1", status: 200 }),
+    );
+  });
+
+  it("does not suppress similar paths such as /healthcheck", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+
+    await request(createApp()).get("/healthcheck").expect(404);
+
+    expect(info).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/healthcheck", status: 404 }),
+    );
+  });
+
+  it("continues logging normal requests at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+
+    await request(createApp()).get("/not-found").expect(404);
+
+    expect(info).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/not-found", status: 404 }),
+    );
+  });
+
+  it("continues logging /api requests at info level", async () => {
+    const info = jest.spyOn(logger, "info").mockImplementation(() => logger);
+    const app = express();
+    app.use(requestLogger);
+    app.get("/api/v1/jobs", (_req, res) => {
+      res.status(200).json({ jobs: [] });
+    });
+
+    await request(app).get("/api/v1/jobs").expect(200);
+
+    expect(info).toHaveBeenCalledWith(
+      "HTTP request",
+      expect.objectContaining({ method: "GET", url: "/api/v1/jobs", status: 200 }),
+    );
   });
 });
