@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from "express";
 import logger from "../utils/logger.js";
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+const HEALTH_PROBE_PATHS = new Set(["/health", "/ready"]);
 
 export function requestIdMiddleware(
   req: Request,
@@ -42,6 +43,8 @@ export function requestLogger(
     };
     if (aborted) {
       logger.warn("HTTP request", { ...fields, aborted: true });
+    } else if (HEALTH_PROBE_PATHS.has(req.path) && res.statusCode < 400) {
+      logger.debug("HTTP request", fields);
     } else {
       logger.info("HTTP request", fields);
     }
