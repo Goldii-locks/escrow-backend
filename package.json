@@ -32,7 +32,7 @@
     "helmet": "^8.0.0",
     "node-cache": "^5.1.2",
     "nodemailer": "^10.6.2",
-    "undici": "^7.30.2",
+    "undici": "^8.14.0",
     "winston": "^3.19.0",
     "zod": "^4.6.7"
   },
