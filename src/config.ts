@@ -214,6 +214,9 @@ export const config = {
   get webhookDeliveryPageSize(): number {
     return readIntEnv("WEBHOOK_DELIVERY_PAGE_SIZE", 500, 1);
   },
+  get webhookRetryBatchSize(): number {
+    return readIntEnv("WEBHOOK_RETRY_BATCH_SIZE", 100, 1);
+  },
   get webhookRetryBaseDelayMs(): number {
     return readIntEnv("WEBHOOK_RETRY_BASE_DELAY_MS", 60000, 1);
   },

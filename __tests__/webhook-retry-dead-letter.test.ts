@@ -24,6 +24,7 @@ const CONTRACT = "CA3D5K7UXYZ123456789012345678901234567890123456789012345678901
 const URL = "https://example.com/hook";
 
 const ORIGINAL_FETCH = globalThis.fetch;
+const ORIGINAL_WEBHOOK_RETRY_BATCH_SIZE = process.env.WEBHOOK_RETRY_BATCH_SIZE;
 
 let testDb: Database.Database;
 let mockFetch: jest.Mock<(...args: any[]) => any>;
@@ -49,7 +50,12 @@ function seedEvent(createdAt: string = new Date().toISOString()): number {
   return (testDb.prepare("SELECT id FROM events WHERE contract_id = ?").get(CONTRACT) as { id: number }).id;
 }
 
-function seedFailedDelivery(subscriptionId: number, eventId: number, attempts = 1): void {
+function seedFailedDelivery(
+  subscriptionId: number,
+  eventId: number,
+  attempts = 1,
+  nextAttemptAt = Date.now() - 1000,
+): void {
   testDb
     .prepare(
       `INSERT INTO webhook_deliveries
@@ -60,11 +66,12 @@ function seedFailedDelivery(subscriptionId: number, eventId: number, attempts = 
          last_error = excluded.last_error,
          next_attempt_at = excluded.next_attempt_at`
     )
-    .run(subscriptionId, eventId, attempts, Date.now() - 1000);
+    .run(subscriptionId, eventId, attempts, nextAttemptAt);
 }
 
 describe("webhook retry, dead-lettering and error outcomes (#952)", () => {
   beforeAll(() => {
+    delete process.env.WEBHOOK_RETRY_BATCH_SIZE;
     testDb = new Database(":memory:");
     setDb(testDb);
     runMigrations();
@@ -72,6 +79,11 @@ describe("webhook retry, dead-lettering and error outcomes (#952)", () => {
 
   afterAll(() => {
     globalThis.fetch = ORIGINAL_FETCH;
+    if (ORIGINAL_WEBHOOK_RETRY_BATCH_SIZE === undefined) {
+      delete process.env.WEBHOOK_RETRY_BATCH_SIZE;
+    } else {
+      process.env.WEBHOOK_RETRY_BATCH_SIZE = ORIGINAL_WEBHOOK_RETRY_BATCH_SIZE;
+    }
     testDb.close();
   });
 
@@ -174,6 +186,83 @@ describe("webhook retry, dead-lettering and error outcomes (#952)", () => {
         .prepare("SELECT status, attempts FROM webhook_deliveries WHERE subscription_id = ? AND event_id = ?")
         .get(sub.id, eventId) as { status: string; attempts: number };
       expect(row).toEqual({ status: "delivered", attempts: 2 });
+    });
+
+    it("retries 150 due deliveries in ordered batches of 100 and 50", async () => {
+      const sub = addSubscription(CONTRACT, URL, ["fund"]);
+      const eventIds: number[] = [];
+      const expectedWebhookEventIds: string[] = [];
+
+      for (let i = 0; i < 150; i++) {
+        const webhookEventId = `retry-order-${i}`;
+        insertEvent(
+          CONTRACT,
+          "fund",
+          1000 + i,
+          1_700_000_000,
+          JSON.stringify({ index: i }),
+          webhookEventId,
+        );
+        const row = testDb
+          .prepare("SELECT id FROM events WHERE event_id = ?")
+          .get(webhookEventId) as { id: number };
+        eventIds.push(row.id);
+        expectedWebhookEventIds.push(webhookEventId);
+      }
+
+      // Give each group of 50 a distinct due time, but insert delivery rows in
+      // reverse event order so the event_id tie-breaker is observable.
+      const oldestDueAt = Date.now() - 150_000;
+      for (let i = eventIds.length - 1; i >= 0; i--) {
+        seedFailedDelivery(
+          sub.id,
+          eventIds[i],
+          1,
+          oldestDueAt + Math.floor(i / 50) * 1000,
+        );
+      }
+
+      mockFetch.mockResolvedValue({ ok: true, status: 200 });
+      const attemptedWebhookEventIds = () =>
+        mockFetch.mock.calls.map(([, init]) => {
+          const payload = JSON.parse(init.body) as { event_id: string };
+          return payload.event_id;
+        });
+
+      expect(await retryFailedDeliveries()).toBe(100);
+      expect(attemptedWebhookEventIds()).toEqual(expectedWebhookEventIds.slice(0, 100));
+
+      expect(await retryFailedDeliveries()).toBe(50);
+      expect(mockFetch).toHaveBeenCalledTimes(150);
+      expect(attemptedWebhookEventIds()).toEqual(expectedWebhookEventIds);
+      expect(new Set(attemptedWebhookEventIds()).size).toBe(150);
+    });
+
+    it("uses WEBHOOK_RETRY_BATCH_SIZE when configured", async () => {
+      const sub = addSubscription(CONTRACT, URL, ["fund"]);
+      const firstEventId = seedEvent();
+      insertEvent(CONTRACT, "fund", 101, 1_700_000_001, "{}", "next-event");
+      const secondEventId = (
+        testDb.prepare("SELECT id FROM events WHERE event_id = ?").get("next-event") as {
+          id: number;
+        }
+      ).id;
+      seedFailedDelivery(sub.id, firstEventId);
+      seedFailedDelivery(sub.id, secondEventId);
+
+      const previousBatchSize = process.env.WEBHOOK_RETRY_BATCH_SIZE;
+      process.env.WEBHOOK_RETRY_BATCH_SIZE = "1";
+      mockFetch.mockResolvedValue({ ok: true, status: 200 });
+      try {
+        expect(await retryFailedDeliveries()).toBe(1);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        if (previousBatchSize === undefined) {
+          delete process.env.WEBHOOK_RETRY_BATCH_SIZE;
+        } else {
+          process.env.WEBHOOK_RETRY_BATCH_SIZE = previousBatchSize;
+        }
+      }
     });
 
     it("swallows a failure to record the delivery outcome", async () => {
