@@ -583,9 +583,10 @@ export async function retryFailedDeliveries(): Promise<number> {
          FROM webhook_deliveries
          WHERE status = 'failed' AND next_attempt_at IS NOT NULL
            AND next_attempt_at <= ?
-         LIMIT 100`
+         ORDER BY next_attempt_at ASC, event_id ASC
+         LIMIT ?`
       )
-      .all(now) as Array<{
+      .all(now, config.webhookRetryBatchSize) as Array<{
       subscription_id: number;
       event_id: number;
       attempts: number;
