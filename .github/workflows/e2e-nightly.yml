@@ -37,8 +37,13 @@ jobs:
           path: escrow-contract
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.120.0
+        # Pin by SHA and set the toolchain via `with:` (same as escrow-contract's
+        # workflows). With a version tag like @1.96.0 as the ref, Dependabot
+        # "bumps" it to tags that aren't real Rust releases (e.g. 1.120.0).
+        # Keep in sync with escrow-contract/rust-toolchain.toml.
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: "1.96.0"
           targets: wasm32v1-none
 
       # soroban-sdk refuses plain `cargo build` for contracts; it has to be
