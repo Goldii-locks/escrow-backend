@@ -39,7 +39,17 @@ export interface CaptureContext {
 
 export type ErrorTransport = (event: SentryEvent) => void | Promise<void>;
 
-const SENSITIVE_HEADERS = new Set(["x-api-key", "x-admin-key"]);
+// Every header that can carry a credential. The API and admin keys are also
+// accepted as `Authorization: Bearer <key>` (#1058), and session cookies are
+// credentials in their own right.
+const SENSITIVE_HEADERS = new Set([
+  "x-api-key",
+  "x-admin-key",
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+]);
 let transport: ErrorTransport | null = null;
 
 /** Drop query strings from absolute or root-relative URLs. */
