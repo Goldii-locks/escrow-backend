@@ -41,6 +41,7 @@ Express + TypeScript backend for the Soroban milestone escrow platform.
     - [GET /api/admin/jobs](#get-apiadminjobs)
     - [GET /api/admin/webhook-subscriptions](#get-apiadminwebhook-subscriptions)
     - [GET /api/admin/webhook-subscriptions/:id/deliveries](#get-apiadminwebhook-subscriptionsiddeliveries)
+    - [POST /api/admin/webhook-subscriptions/:id/rotate-secret](#post-apiadminwebhook-subscriptionsidrotate-secret)
     - [POST /api/admin/backfill](#post-apiadminbackfill)
     - [GET /api/admin/backfill](#get-apiadminbackfill)
     - [GET /api/admin/contracts](#get-apiadmincontracts)
@@ -290,6 +291,12 @@ One subscription delivery history for "we never got the webhook" reports (#941):
 - **Query**: `status` (`pending`, `delivered`, `failed` or `dead`, optional), `limit` (1–200, default 50), `before` (the previous page `nextBefore`)
 - **Response**: `{ success: true, subscription, deliveries, nextBefore }`; `404` for an unknown subscription, `400` for a bad query
 
+#### POST /api/admin/webhook-subscriptions/:id/rotate-secret
+
+Replace the secret that signs this subscription's deliveries and return the new one, once (#1140). Later deliveries carry `X-Webhook-Signature` computed with the new secret only. See [docs/webhooks.md](docs/webhooks.md#delivery-signatures-694-1140).
+- **Auth**: Admin API Key
+- **Response**: `{ success: true, subscription_id, signing_secret }`; `404` for an unknown subscription
+
 #### POST /api/admin/backfill
 
 Import a historical ledger range in the background (#703). One backfill runs at a time.
@@ -328,6 +335,7 @@ Stop indexing a contract (#659).
 Register a webhook URL to receive real-time notifications for contract events.
 - **Auth**: None (Public)
 - **Body**: `{ contract_id, webhook_url, event_types?: [...] }`
+- **Response**: `{ success: true, subscription, signing_secret?, traceId }`. `signing_secret` is returned only by the call that creates it; deliveries are signed with it (`X-Webhook-Signature`, `X-Webhook-Timestamp`, see [docs/webhooks.md](docs/webhooks.md#delivery-signatures-694-1140)) (#1140)
 
 #### POST /api/webhooks/unsubscribe
 

@@ -135,6 +135,6 @@ Legend:
 | `src/utils/token-metadata.ts` | live | — |
 | `src/utils/trust-proxy.ts` | live | — |
 | `src/utils/webhook_dispatcher.ts` | live | — |
-| `src/utils/webhook_signature_verifier.ts` | unwired | [#718](https://github.com/Goldii-locks/escrow-backend/issues/718) |
+| `src/utils/webhook_signature_verifier.ts` | live | — |
 | `src/utils/webhook-url-guard.ts` | live | — |
 <!-- reachability:end -->
