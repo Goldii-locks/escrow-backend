@@ -242,7 +242,9 @@ describe("POST /api/webhooks/unsubscribe – HTTP", () => {
 
 describe("Webhook delivery", () => {
   const CONTRACT_A = "CA3D5K7UXYZ123456789012345678901234567890123456789012345678901";
-  const WEBHOOK_URL = "https://webhook-test.local/event";
+  // An IP literal: the delivery-time guard accepts it without a DNS lookup,
+  // so the mocked fetch sees every attempt (#1133 fails unresolvable names).
+  const WEBHOOK_URL = "https://203.0.113.10/event";
 
   let mockFetch: jest.Mock<(...args: any[]) => any>;
 
@@ -343,8 +345,8 @@ describe("Webhook delivery", () => {
   it("delivers to multiple subscribers for same event", async () => {
     mockFetch.mockResolvedValue({ ok: true });
 
-    const URL_A = "https://first.local/hook";
-    const URL_B = "https://second.local/hook";
+    const URL_A = "https://203.0.113.11/hook";
+    const URL_B = "https://203.0.113.12/hook";
 
     addSubscription(CONTRACT_A, URL_A, ["fund"]);
     addSubscription(CONTRACT_A, URL_B, ["fund"]);

@@ -30,8 +30,8 @@ import { Agent } from "undici";
 export type UrlCheckResult = { ok: true } | { ok: false; error: string };
 
 /**
- * Delivery-time result. When the host is a DNS name that resolved, `address`
- * is the vetted address the request must connect to (#862).
+ * Delivery-time result. When the host is a DNS name, `address` is always set
+ * on success: it is the vetted address the request must connect to (#862).
  */
 export type DeliveryTargetResult =
   | { ok: true; address?: LookupAddress }
@@ -47,28 +47,35 @@ const BLOCKED_LOCALHOST_ERROR = "webhook_url must not target localhost";
 
 /**
  * Upper bound for the delivery-time DNS check. A stalled resolver must not
- * hold up the delivery pipeline; on timeout the target is treated as
- * unresolvable and the request proceeds to fail on its own terms.
+ * hold up the delivery pipeline. On timeout, as on any lookup failure, the
+ * check fails and the attempt is retried on a later sweep (#1133): delivery
+ * never proceeds without an address this guard has vetted.
  */
-const DNS_LOOKUP_TIMEOUT_MS = 250;
+const DNS_LOOKUP_TIMEOUT_MS = 2_000;
+
+const UNRESOLVABLE_ERROR = "webhook_url host could not be resolved";
 
 async function defaultLookup(hostname: string): Promise<LookupAddress[]> {
+  const results = await dns.lookup(hostname, { all: true });
+  return results.map((entry) => ({
+    address: entry.address,
+    family: entry.family,
+  }));
+}
+
+/** Run `lookup`, rejecting if it has not settled within `timeoutMs`. */
+async function lookupWithTimeout(
+  lookup: LookupFn,
+  host: string,
+  timeoutMs: number
+): Promise<LookupAddress[]> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    const resolved = dns.lookup(hostname, { all: true }).then((results) =>
-      results.map((entry) => ({
-        address: entry.address,
-        family: entry.family,
-      }))
-    );
     const timedOut = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("DNS lookup timed out")),
-        DNS_LOOKUP_TIMEOUT_MS
-      );
+      timer = setTimeout(() => reject(new Error("DNS lookup timed out")), timeoutMs);
       timer.unref?.();
     });
-    return await Promise.race([resolved, timedOut]);
+    return await Promise.race([lookup(host), timedOut]);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -299,12 +306,14 @@ export function validateWebhookUrl(rawUrl: string): UrlCheckResult {
 /**
  * Delivery-time validation: re-checks the URL and resolves the hostname, so a
  * record that used to point somewhere public and now points inside the
- * network is not followed. Unresolvable names are allowed through because
- * there is no address to abuse; the request itself then fails naturally.
+ * network is not followed. A hostname that cannot be resolved in time fails
+ * the check (#1133): letting it through would leave `fetch` to resolve the
+ * name again, unpinned.
  */
 export async function assertDeliveryTargetAllowed(
   rawUrl: string,
-  lookup: LookupFn = defaultLookup
+  lookup: LookupFn = defaultLookup,
+  timeoutMs: number = DNS_LOOKUP_TIMEOUT_MS
 ): Promise<DeliveryTargetResult> {
   let parsed: URL;
   try {
@@ -336,13 +345,12 @@ export async function assertDeliveryTargetAllowed(
 
   let addresses: LookupAddress[];
   try {
-    addresses = await lookup(host);
+    addresses = await lookupWithTimeout(lookup, host, timeoutMs);
   } catch {
-    // Nothing to connect to; let the delivery attempt fail on its own terms.
-    return { ok: true };
+    return { ok: false, error: UNRESOLVABLE_ERROR };
   }
 
-  if (addresses.length === 0) return { ok: true };
+  if (addresses.length === 0) return { ok: false, error: UNRESOLVABLE_ERROR };
 
   const blocked = addresses.some((entry) => {
     const ipv4 = parseIpv4(entry.address);
