@@ -4,6 +4,7 @@ import type { Request, Response } from "express";
 import { sendSuccess, sendError } from "../utils/api-response.js";
 import { requireApiKey } from "../middleware/apiKeyAuth.js";
 import {
+  ensureSigningSecret,
   getSubscriptionsForContract,
   recordAdminAuditLog,
   type EventDbRow,
@@ -132,7 +133,14 @@ router.post("/subscribe", webhookLimiter, requireAdmin, (req, res) => {
     return sendError(res, result.status, result.error);
   }
 
-  sendSuccess(res, { subscription: result.subscription, traceId: result.traceId });
+  // The signing secret is returned only when this call created it (#1140);
+  // re-subscribing an existing pair never reveals it again.
+  const { secret, created } = ensureSigningSecret(result.subscription.id);
+  sendSuccess(res, {
+    subscription: result.subscription,
+    ...(created ? { signing_secret: secret } : {}),
+    traceId: result.traceId,
+  });
 });
 
 // Lets an integrator verify their endpoint/TLS before a real on-chain event
@@ -171,7 +179,9 @@ router.post("/test", webhookLimiter, requireAdmin, async (req, res) => {
     created_at: new Date().toISOString(),
   };
 
-  const outcome = await deliverToUrl(webhookUrl, pingEvent);
+  const outcome = await deliverToUrl(webhookUrl, pingEvent, undefined, {
+    signingSecret: ensureSigningSecret(subscription.id).secret,
+  });
   sendSuccess(res, {
     ok: outcome.ok,
     status: outcome.status,

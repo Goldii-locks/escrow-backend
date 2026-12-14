@@ -1118,6 +1118,40 @@ paths:
         '401':
           description: Unauthorized (missing or invalid admin API key)
 
+  /api/admin/webhook-subscriptions/{id}/rotate-secret:
+    post:
+      summary: Rotate a webhook subscription's delivery signing secret
+      description: >
+        Replaces the HMAC secret used to sign this subscription's deliveries
+        and returns the new secret once. Later deliveries are signed with the
+        new secret only (#1140).
+      security:
+        - AdminApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The new secret
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  subscription_id:
+                    type: integer
+                  signing_secret:
+                    type: string
+        '401':
+          description: Unauthorized (missing or invalid admin API key)
+        '404':
+          description: Webhook subscription not found
+
   /api/admin/webhook-subscriptions/{id}/deliveries:
     get:
       summary: Inspect a webhook subscription delivery history
@@ -1327,7 +1361,24 @@ paths:
                     type: string
       responses:
         '200':
-          description: Subscription created successfully
+          description: >
+            Subscription created or refreshed. `signing_secret` (64 hex
+            characters) is present only when this call created the
+            subscription's delivery signing secret; it is never returned again
+            (#1140).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  subscription:
+                    type: object
+                  signing_secret:
+                    type: string
+                  traceId:
+                    type: string
         '400':
           description: Validation error
 

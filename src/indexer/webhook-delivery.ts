@@ -5,6 +5,7 @@ import {
   recordSubscriptionFailure,
   recordSubscriptionSuccess,
   EventDbRow,
+  ensureSigningSecret,
   type WebhookSubscription,
   type WebhookSubscriptionFilters,
 } from "./db.js";
@@ -16,6 +17,7 @@ import {
   type LookupFn,
 } from "../utils/webhook-url-guard.js";
 import { config } from "../config.js";
+import { signPayload } from "../utils/webhook_signature_verifier.js";
 
 const MAX_RETRIES = 3;
 const BACKOFF_MS = [500, 1500, 4500];
@@ -203,7 +205,15 @@ export async function deliverToUrl(
   webhookUrl: string,
   event: EventDbRow,
   delivery: DeliveryAttempt = { deliveryId: randomUUID(), attempt: 1 },
-  options: { lookup?: LookupFn; dnsTimeoutMs?: number } = {}
+  options: {
+    lookup?: LookupFn;
+    dnsTimeoutMs?: number;
+    /**
+     * HMAC secret of the subscription (#1140). When set, the request carries
+     * `X-Webhook-Timestamp` and `X-Webhook-Signature` over the exact body.
+     */
+    signingSecret?: string;
+  } = {}
 ): Promise<DeliveryOutcome> {
   const startedAt = Date.now();
   const eventId = webhookEventId(event);
@@ -262,6 +272,12 @@ export async function deliverToUrl(
     ? createPinnedDispatcher(targetCheck.address)
     : undefined;
 
+  // Sign the exact bytes that are sent (#1140).
+  const body = JSON.stringify(payload);
+  const signatureHeaders = options.signingSecret
+    ? signPayload(body, options.signingSecret).headers
+    : {};
+
   try {
     const response = await fetch(webhookUrl, {
       ...(dispatcher ? ({ dispatcher } as Record<string, unknown>) : {}),
@@ -271,8 +287,9 @@ export async function deliverToUrl(
         [WEBHOOK_EVENT_ID_HEADER]: eventId,
         [WEBHOOK_DELIVERY_ID_HEADER]: delivery.deliveryId,
         [WEBHOOK_DELIVERY_ATTEMPT_HEADER]: String(delivery.attempt),
+        ...signatureHeaders,
       },
-      body: JSON.stringify(payload),
+      body,
       // A public URL must not be able to bounce the request to an internal
       // one: any 3xx is a failed attempt, never followed (#605).
       redirect: "manual",
@@ -650,10 +667,15 @@ export async function retryFailedDeliveries(): Promise<number> {
       continue;
     }
     const attempts = row.attempts + 1;
-    const outcome = await deliverToUrl(sub.webhook_url, event, {
-      deliveryId: webhookDeliveryId(row.subscription_id, event.id),
-      attempt: attempts,
-    });
+    const outcome = await deliverToUrl(
+      sub.webhook_url,
+      event,
+      {
+        deliveryId: webhookDeliveryId(row.subscription_id, event.id),
+        attempt: attempts,
+      },
+      { signingSecret: ensureSigningSecret(row.subscription_id).secret }
+    );
     if (outcome.ok) {
       recordDeliveryOutcome(row.subscription_id, row.event_id, true, attempts);
       redelivered++;
@@ -683,9 +705,16 @@ async function deliverEventToSubscriber(
   // One logical delivery: every retry carries the same delivery id.
   const deliveryId = webhookDeliveryId(subscriptionId, event.id);
 
+  const { secret: signingSecret } = ensureSigningSecret(subscriptionId);
+
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     attemptsMade = attempt;
-    const outcome = await deliverToUrl(webhookUrl, event, { deliveryId, attempt });
+    const outcome = await deliverToUrl(
+      webhookUrl,
+      event,
+      { deliveryId, attempt },
+      { signingSecret }
+    );
     lastOutcome = outcome;
     success = outcome.ok;
     if (success) break;

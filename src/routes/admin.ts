@@ -6,6 +6,7 @@ import {
   getIndexerStatusData,
   getSubscriptions,
   getSubscriptionById,
+  rotateSigningSecret,
   getActiveSubscriptions,
   getDisabledSubscriptions,
   getAdminJobs,
@@ -286,6 +287,26 @@ function maskUrlQuery(url: string): string {
   const i = url.indexOf("?");
   return i === -1 ? url : `${url.slice(0, i)}?***`;
 }
+
+// POST /api/admin/webhook-subscriptions/:id/rotate-secret - replace the
+// subscription's delivery signing secret and return the new one, once
+// (#1140). This is also how subscriptions created before signing existed
+// obtain their secret. The secret is never logged or audited.
+router.post("/webhook-subscriptions/:id/rotate-secret", (req, res) => {
+  const id = Number(req.params.id);
+  const subscription = Number.isInteger(id) && id > 0 ? getSubscriptionById(id) : undefined;
+  auditAction(req, res, "rotate_webhook_signing_secret", () => (subscription ? id : null), {});
+  if (!subscription) {
+    return sendError(res, 404, "Webhook subscription not found");
+  }
+  try {
+    const signingSecret = rotateSigningSecret(id);
+    sendSuccess(res, { subscription_id: id, signing_secret: signingSecret });
+  } catch (err) {
+    logger.error("Failed to rotate webhook signing secret", { error: formatError(err) });
+    res.status(500).json({ success: false, error: "Internal server error" });
+  }
+});
 
 // GET /api/admin/webhook-subscriptions/:id/deliveries - one subscription's
 // delivery attempts, newest first, keyset-paginated on the delivery id (#941).

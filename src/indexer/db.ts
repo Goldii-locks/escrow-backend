@@ -769,7 +769,40 @@ const MIGRATIONS: Migration[] = [
         ON email_subscriptions (confirmed);
     `,
   },
+  {
+    version: 27,
+    description: "create webhook_signing_secrets table and back-fill a secret per subscription (#1140)",
+    // One HMAC secret per subscription for signing event deliveries. It lives
+    // in its own table, not as a webhook_subscriptions column, so the many
+    // `SELECT * FROM webhook_subscriptions` listings can never return it.
+    // Existing subscriptions get a fresh secret here; their owners obtain it
+    // through the admin rotate-secret endpoint.
+    up: (database) => {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS webhook_signing_secrets (
+          subscription_id INTEGER PRIMARY KEY,
+          secret TEXT NOT NULL,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+      const ids = database
+        .prepare(
+          `SELECT id FROM webhook_subscriptions
+           WHERE id NOT IN (SELECT subscription_id FROM webhook_signing_secrets)`,
+        )
+        .all() as { id: number }[];
+      const insert = database.prepare(
+        "INSERT INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)",
+      );
+      for (const { id } of ids) insert.run(id, generateSigningSecret());
+    },
+  },
 ];
+
+/** A new random webhook signing secret: 32 bytes, hex-encoded (#1140). */
+function generateSigningSecret(): string {
+  return randomBytes(32).toString("hex");
+}
 
 /** Index names created by the SQLite schema manager lookup-index migration (#259). */
 /**
@@ -3412,6 +3445,10 @@ export function removeSubscription(contractId: string, webhookUrl: string): bool
   const db = getDb();
 
   const removeTx = db.transaction(() => {
+    db.prepare(
+      `DELETE FROM webhook_signing_secrets WHERE subscription_id IN
+         (SELECT id FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url = ?)`
+    ).run(contractId, webhookUrl);
     const result = db
       .prepare("DELETE FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url = ?")
       .run(contractId, webhookUrl);
@@ -3428,6 +3465,42 @@ export function removeSubscription(contractId: string, webhookUrl: string): bool
     });
     throw err;
   }
+}
+
+/**
+ * The signing secret for a subscription, creating one if it has none yet
+ * (#1140). `created` tells the caller whether this call generated it, so a
+ * new secret can be returned to the subscriber exactly once.
+ */
+export function ensureSigningSecret(subscriptionId: number): {
+  secret: string;
+  created: boolean;
+} {
+  const db = getDb();
+  const secret = generateSigningSecret();
+  const result = db
+    .prepare(
+      "INSERT OR IGNORE INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)"
+    )
+    .run(subscriptionId, secret);
+  if (result.changes > 0) return { secret, created: true };
+  const existing = db
+    .prepare("SELECT secret FROM webhook_signing_secrets WHERE subscription_id = ?")
+    .get(subscriptionId) as { secret: string };
+  return { secret: existing.secret, created: false };
+}
+
+/** Replace a subscription's signing secret and return the new one (#1140). */
+export function rotateSigningSecret(subscriptionId: number): string {
+  const secret = generateSigningSecret();
+  getDb()
+    .prepare(
+      `INSERT INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)
+       ON CONFLICT(subscription_id) DO UPDATE SET secret = excluded.secret,
+         created_at = CURRENT_TIMESTAMP`
+    )
+    .run(subscriptionId, secret);
+  return secret;
 }
 
 export function getSubscriptionById(id: number): WebhookSubscription | undefined {

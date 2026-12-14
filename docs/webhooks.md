@@ -277,27 +277,54 @@ arbitration split (`arbsplit`) carry `client_refund` / `freelancer_payout`
 fields whose sum equals the settled split. See `docs` on reconciliation
 for how inflow/outflow event types map to on-chain balances.
 
-## Outgoing webhook signature verification (#694)
+## Delivery signatures (#694, #1140)
 
-> **Not active for event deliveries.** The indexer's event webhooks
-> (`src/indexer/webhook-delivery.ts`) are currently sent unsigned. The
-> signing senders (the email-alert sender and the unreachable
-> `src/indexer/webhook_dispatcher.ts`) were removed as dead code (#782,
-> #631). The scheme below is what `src/utils/webhook_signature_verifier.ts`
-> verifies, for when signing is wired into live delivery.
+Every event delivery, retry and `POST /api/webhooks/test` ping is signed
+with the subscription's own secret, using HMAC-SHA256 over
+`${timestamp}.${body}`. Each request carries:
 
-Email-alert webhooks were signed with HMAC-SHA256 over
-`${timestamp}.${body}` (Stripe/Slack-style) so captured deliveries cannot
-be replayed. Each delivery sends:
-
+- `X-Webhook-Timestamp: <unix seconds>`
 - `X-Webhook-Signature: sha256=<hex>`
-- `X-Milesto-Timestamp: <millis-since-epoch>`
 
-Receivers must:
+### Getting the secret
 
-1. Read the raw body bytes, both headers, and reject when any is missing.
-2. Reject when `timestamp` is not an integer within 5 minutes of now
-   (tolerance is configurable; see
-   `DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_MS`).
-3. Recompute `HMAC-SHA256(secret, timestamp + "." + body)` as hex and
-   compare with the signature header in constant time.
+- `POST /api/webhooks/subscribe` returns `signing_secret` (64 hex
+  characters) in its response **only when the call creates the secret**.
+  Store it then: it is never listed or returned again, and re-subscribing
+  the same `contract_id` + `webhook_url` pair does not repeat it.
+- `POST /api/admin/webhook-subscriptions/{id}/rotate-secret` (admin key)
+  replaces the secret and returns the new one, once. Deliveries signed after
+  the rotation use only the new secret. Subscriptions created before signing
+  was introduced were given a secret by the database migration; use this
+  endpoint to obtain it.
+
+The secret is stored apart from the subscription row and does not appear in
+`GET /api/webhooks/subscriptions`, `GET /api/admin/webhook-subscriptions`,
+logs or the admin audit log.
+
+### Verifying a delivery
+
+1. Read the raw body bytes and both headers; reject the request when either
+   header is missing.
+2. Reject when the timestamp is not an integer within 5 minutes of now.
+3. Compute `HMAC-SHA256(secret, timestamp + "." + rawBody)` as hex and
+   compare it with the part of `X-Webhook-Signature` after `sha256=`, in
+   constant time.
+
+Node.js example:
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function verify(rawBody, headers, secret) {
+  const ts = headers["x-webhook-timestamp"];
+  const sig = (headers["x-webhook-signature"] ?? "").replace(/^sha256=/, "");
+  if (!/^\d+$/.test(ts ?? "") || !/^[0-9a-f]{64}$/.test(sig)) return false;
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const expected = createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest();
+  return timingSafeEqual(expected, Buffer.from(sig, "hex"));
+}
+```
+
+`verifySignedRequest` in `src/utils/webhook_signature_verifier.ts` implements
+the same checks.
