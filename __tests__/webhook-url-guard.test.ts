@@ -194,14 +194,22 @@ describe("assertDeliveryTargetAllowed (#605)", () => {
     ).toBe(false);
   });
 
-  it("lets unresolvable hostnames fail on their own", async () => {
+  it("fails the check for an unresolvable hostname (#1133)", async () => {
     const lookup = jest.fn<LookupFn>(async () => {
       throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
     });
 
     await expect(
       assertDeliveryTargetAllowed("https://gone.example/hook", lookup)
-    ).resolves.toEqual({ ok: true });
+    ).resolves.toEqual({ ok: false, error: "webhook_url host could not be resolved" });
+  });
+
+  it("fails the check when the lookup returns no addresses (#1133)", async () => {
+    const lookup = jest.fn<LookupFn>(async () => []);
+
+    await expect(
+      assertDeliveryTargetAllowed("https://empty.example/hook", lookup)
+    ).resolves.toEqual({ ok: false, error: "webhook_url host could not be resolved" });
   });
 
   it("blocks private IP literals without resolving", async () => {

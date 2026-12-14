@@ -203,7 +203,7 @@ export async function deliverToUrl(
   webhookUrl: string,
   event: EventDbRow,
   delivery: DeliveryAttempt = { deliveryId: randomUUID(), attempt: 1 },
-  options: { lookup?: LookupFn } = {}
+  options: { lookup?: LookupFn; dnsTimeoutMs?: number } = {}
 ): Promise<DeliveryOutcome> {
   const startedAt = Date.now();
   const eventId = webhookEventId(event);
@@ -211,7 +211,11 @@ export async function deliverToUrl(
   // Re-check the target before every attempt (#605). The subscribe-time
   // validation is not enough: DNS can be re-pointed at an internal address
   // after the subscription exists.
-  const targetCheck = await assertDeliveryTargetAllowed(webhookUrl, options.lookup);
+  const targetCheck = await assertDeliveryTargetAllowed(
+    webhookUrl,
+    options.lookup,
+    options.dnsTimeoutMs
+  );
   if (!targetCheck.ok) {
     logger.warn("Webhook delivery blocked by URL guard", {
       webhookUrl,
