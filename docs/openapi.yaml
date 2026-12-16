@@ -144,16 +144,23 @@ components:
           type: string
         releasedAmount:
           type: string
-          description: Amount already released (stroops), useful for PartiallyReleased milestones.
+          nullable: true
+          description: >
+            Amount already released (stroops), useful for PartiallyReleased
+            milestones. Null when the contract does not report it.
         status:
           type: string
         approved:
           type: boolean
         deliveredAt:
           type: integer
-          description: Ledger timestamp (seconds) of delivery; 0 when not delivered.
+          nullable: true
+          description: >
+            Ledger timestamp (seconds) of delivery; 0 when not delivered. Null
+            when the contract does not report it.
         funded:
           type: boolean
+          nullable: true
         specHash:
           type: string
           nullable: true
@@ -178,13 +185,17 @@ components:
           type: string
         funded:
           type: boolean
+          nullable: true
         milestones:
           type: array
           items:
             $ref: '#/components/schemas/JobMilestone'
         autoReleaseSeconds:
           type: integer
-          description: Seconds after deliveredAt before a milestone can be auto-released.
+          nullable: true
+          description: >
+            Seconds after deliveredAt before a milestone can be auto-released.
+            Null when the contract does not report it.
 
     JobDraft:
       type: object
@@ -1549,6 +1560,10 @@ paths:
           description: Contract does not implement the token interface
         '429':
           description: Rate limit exceeded
+        '502':
+          description: The Soroban RPC failed, so nothing is known about the token
+        '504':
+          description: The Soroban RPC timed out
 
   /api/stats:
     get:

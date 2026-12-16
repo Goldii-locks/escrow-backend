@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
+import { z } from "zod";
 import {
   Contract,
   Networks,
@@ -76,7 +77,7 @@ import {
   buildSimulationTx,
 } from "../../utils/soroban-call.js";
 import logger from "../../utils/logger.js";
-import { isValidStellarContractId } from "../../utils/stellar.js";
+import { isValidStellarAddress, isValidStellarContractId } from "../../utils/stellar.js";
 import { randomUUID } from "crypto";
 
 // maskAddress lives in utils/log-redaction.ts (#866); re-exported for routes.
@@ -150,51 +151,91 @@ export async function assertRpcNetworkMatches(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Helper: parse job fields out of a successful simulation result
 // ---------------------------------------------------------------------------
+
+/** A decoded Soroban Address: an account (G...) or a contract (C...). */
+const decodedAddressSchema = z
+  .string()
+  .refine((v) => isValidStellarAddress(v) || isValidStellarContractId(v));
+
+/** scValToNative yields bigint for 64-bit and wider integers, number below. */
+const decodedIntegerSchema = z.union([z.bigint(), z.number().int()]);
+
+/**
+ * The contract's Job struct as decoded by scValToNative (#1081). `nullish`
+ * fields may be missing (older contracts) or void, and are returned as null.
+ */
+const decodedJobSchema = z.object({
+  client: decodedAddressSchema,
+  freelancer: decodedAddressSchema,
+  arbiter: decodedAddressSchema,
+  token: decodedAddressSchema,
+  funded: z.boolean().nullish(),
+  auto_release_seconds: decodedIntegerSchema.nullish(),
+  milestones: z.array(
+    z.object({
+      amount: decodedIntegerSchema,
+      // Unit enum variants decode to a one-element array, e.g. ["Pending"].
+      status: z.union([z.string(), z.tuple([z.string()]).transform(([s]) => s)]),
+      released_amount: decodedIntegerSchema.nullish(),
+      delivered_at: decodedIntegerSchema.nullish(),
+      funded: z.boolean().nullish(),
+      spec_hash: z.unknown().optional(),
+      deliverable: z.unknown().optional(),
+    }),
+  ),
+});
+
 export const parseJobFromResult = (result: { result?: { retval?: unknown } }, contractId: string) => {
   if (!("result" in result) || !result.result?.retval) return null;
 
   // retval is an xdr.ScVal (an scvMap for the contract's Job struct); decode
   // it rather than calling accessors that ScVal does not have (#597).
-  const job = scValToNative(result.result.retval as Parameters<typeof scValToNative>[0]);
-  if (!job || typeof job !== "object" || !Array.isArray((job as Record<string, unknown>).milestones)) {
+  const parsed = decodedJobSchema.safeParse(
+    scValToNative(result.result.retval as Parameters<typeof scValToNative>[0]),
+  );
+  if (!parsed.success) {
+    logger.warn("get_job returned an unexpected shape", {
+      contractId,
+      issuePaths: parsed.error.issues.map((issue) => issue.path.join(".") || "_root"),
+    });
     throw new Error("unexpected get_job retval shape");
   }
-  const jobRecord = job as Record<string, unknown>;
-
-  // Unit enum variants decode to a one-element array, e.g. ["Pending"].
-  const decodeStatus = (status: unknown): string =>
-    String(Array.isArray(status) ? status[0] : status);
+  const job = parsed.data;
 
   return {
     id: contractId,
-    client: String(jobRecord.client),
-    freelancer: String(jobRecord.freelancer),
-    arbiter: String(jobRecord.arbiter),
-    token: String(jobRecord.token),
-    funded: convertScValToNativeStrings(jobRecord.funded),
-    milestones: (jobRecord.milestones as Record<string, unknown>[]).map((m, i): ParsedMilestone => ({
+    client: job.client,
+    freelancer: job.freelancer,
+    arbiter: job.arbiter,
+    token: job.token,
+    funded: job.funded ?? null,
+    milestones: job.milestones.map((m, i): ParsedMilestone => ({
       index: i,
       amount: String(m.amount),
-      releasedAmount: String(m.released_amount ?? 0),
-      status: decodeStatus(m.status),
-      deliveredAt: Number(m.delivered_at ?? 0),
-      funded: Boolean(m.funded),
+      releasedAmount: m.released_amount == null ? null : String(m.released_amount),
+      status: m.status,
+      deliveredAt: m.delivered_at == null ? null : Number(m.delivered_at),
+      funded: m.funded ?? null,
       specHash: hashToHex(m.spec_hash),
       deliverable: hashToHex(m.deliverable),
     })),
-    autoReleaseSeconds: Number(job.auto_release_seconds ?? 0),
+    autoReleaseSeconds:
+      job.auto_release_seconds == null ? null : Number(job.auto_release_seconds),
   };
 };
 
-/** One milestone as returned by GET /api/jobs/:contractId (#863). */
+/**
+ * One milestone as returned by GET /api/jobs/:contractId (#863). Fields the
+ * contract did not report are null (#1081).
+ */
 export interface ParsedMilestone {
   index: number;
   amount: string;
-  releasedAmount: string;
+  releasedAmount: string | null;
   status: string;
   /** Ledger timestamp (seconds) of delivery; 0 when not delivered. */
-  deliveredAt: number;
-  funded: boolean;
+  deliveredAt: number | null;
+  funded: boolean | null;
   /** Lowercase hex, or null when unset / all zeroes. */
   specHash: string | null;
   deliverable: string | null;

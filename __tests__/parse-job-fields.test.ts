@@ -79,3 +79,75 @@ describe("parseJobFromResult (#863)", () => {
     });
   });
 });
+
+describe("parseJobFromResult validation (#1081)", () => {
+  const SHAPE_ERROR = "unexpected get_job retval shape";
+  const required = (): Record<string, xdr.ScVal> => ({
+    arbiter: addr(ARBITER),
+    client: addr(CLIENT),
+    freelancer: addr(FREELANCER),
+    milestones: xdr.ScVal.scvVec([
+      xdr.ScVal.scvMap([entry("amount", i128(5n)), entry("status", unitEnum("Pending"))]),
+    ]),
+    token: addr(TOKEN),
+  });
+  const parse = (fields: Record<string, xdr.ScVal>) =>
+    parseJobFromResult(
+      {
+        result: {
+          retval: xdr.ScVal.scvMap(
+            Object.keys(fields).sort().map((key) => entry(key, fields[key])),
+          ),
+        },
+      },
+      "CID",
+    );
+
+  it.each(["client", "freelancer", "arbiter", "token", "milestones"])(
+    "throws when %s is missing",
+    (field) => {
+      const fields = required();
+      delete fields[field];
+      expect(() => parse(fields)).toThrow(SHAPE_ERROR);
+    },
+  );
+
+  it.each<[string, Record<string, xdr.ScVal>]>([
+    ["client is not an address", { client: xdr.ScVal.scvString("undefined") }],
+    ["arbiter is void", { arbiter: xdr.ScVal.scvVoid() }],
+    ["auto_release_seconds is not numeric", { auto_release_seconds: xdr.ScVal.scvString("soon") }],
+    [
+      "a milestone has no amount",
+      { milestones: xdr.ScVal.scvVec([xdr.ScVal.scvMap([entry("status", unitEnum("Pending"))])]) },
+    ],
+  ])("throws when %s", (_label, override) => {
+    expect(() => parse({ ...required(), ...override })).toThrow(SHAPE_ERROR);
+  });
+
+  it("returns null, never \"undefined\", for absent optional fields", () => {
+    const job = parse(required());
+    expect(job).toEqual({
+      id: "CID",
+      client: CLIENT,
+      freelancer: FREELANCER,
+      arbiter: ARBITER,
+      token: TOKEN,
+      funded: null,
+      autoReleaseSeconds: null,
+      milestones: [
+        {
+          index: 0, amount: "5", releasedAmount: null, status: "Pending",
+          deliveredAt: null, funded: null, specHash: null, deliverable: null,
+        },
+      ],
+    });
+    expect(JSON.stringify(job)).not.toContain("undefined");
+  });
+
+  it("treats a void optional field as absent and keeps a real zero", () => {
+    expect(
+      parse({ ...required(), auto_release_seconds: xdr.ScVal.scvVoid() })?.autoReleaseSeconds,
+    ).toBeNull();
+    expect(parse({ ...required(), auto_release_seconds: u64(0) })?.autoReleaseSeconds).toBe(0);
+  });
+});
