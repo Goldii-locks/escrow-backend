@@ -1,6 +1,7 @@
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
+import { Networks } from "@stellar/stellar-sdk";
 
 // The strict limiter is configured with max 0 under NODE_ENV=test, which
 // rejects every request; bypass it like the other route suites do.
@@ -14,12 +15,13 @@ const {
   resolveTokenMetadata,
   setTokenMetadataSimulatorForTests,
   clearTokenMetadataCache,
-  getTokenLabel,
-} = await import("../src/utils/token-metadata.js");
+} =await import("../src/utils/token-metadata.js");
 const { default: tokenRoutes } = await import("../src/routes/tokens.js");
 
 const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const NON_TOKEN = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+const TESTNET_USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+const MAINNET_USDC = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
 
 function buildApp() {
   const app = express();
@@ -28,17 +30,40 @@ function buildApp() {
 }
 
 describe("GET /api/tokens/:contractId (#957)", () => {
+  const OLD_ENV = { ...process.env };
+
   beforeEach(() => {
+    delete process.env.SOROBAN_NETWORK_PASSPHRASE;
     clearTokenMetadataCache();
     setTokenMetadataSimulatorForTests(null);
   });
 
   afterEach(() => {
+    process.env = { ...OLD_ENV };
     clearTokenMetadataCache();
     setTokenMetadataSimulatorForTests(null);
   });
 
-  it("returns resolved metadata and sets cache headers", async () => {
+  it.each([
+    ["testnet", Networks.TESTNET, TESTNET_USDC],
+    ["mainnet", Networks.PUBLIC, MAINNET_USDC],
+  ])("labels and verifies the known %s USDC contract (#1079)", async (_name, passphrase, contractId) => {
+    process.env.SOROBAN_NETWORK_PASSPHRASE = passphrase;
+    setTokenMetadataSimulatorForTests(async (_addr, method) =>
+      method === "decimals" ? 7 : "USDC",
+    );
+
+    const res = await request(buildApp()).get(`/api/tokens/${contractId}`).expect(200);
+    expect(res.body.data).toMatchObject({
+      contractId,
+      symbol: "USDC",
+      label: "USD Coin (Stellar)",
+      verified: true,
+    });
+  });
+
+  // TOKEN is not a USDC contract; its symbol() only claims to be one (#1079).
+  it("returns a spoofed USDC as unverified, with its raw symbol and cache headers", async () => {
     const simulate = jest.fn(async (_addr: string, method: string) => {
       if (method === "decimals") return 6;
       if (method === "symbol") return "USDC";
@@ -57,7 +82,8 @@ describe("GET /api/tokens/:contractId (#957)", () => {
         symbol: "USDC",
         name: "USD Coin",
         decimals: 6,
-        label: getTokenLabel("USDC"),
+        label: "Unknown Stellar Token",
+        verified: false,
       },
     });
   });

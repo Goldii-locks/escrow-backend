@@ -17,7 +17,6 @@
 import {
   Account,
   Contract,
-  Networks,
   TransactionBuilder,
   BASE_FEE,
   scValToNative,
@@ -27,10 +26,9 @@ import { Server } from "@stellar/stellar-sdk/rpc";
 import { config } from "../config.js";
 import { rpcAllowHttp } from "./rpc-allow-http.js";
 
-export const RPC_URL =
-  process.env.SOROBAN_RPC_URL || "https://soroban-testnet.stellar.org";
-export const NETWORK_PASSPHRASE =
-  process.env.SOROBAN_NETWORK_PASSPHRASE || Networks.TESTNET;
+// The Server below is bound to one URL for the process lifetime, so keep the
+// URL it was built with; getRpcUrl() reports exactly that one.
+const RPC_URL = config.sorobanRpcUrl;
 
 // #691: Apply an explicit HTTP timeout so stalled RPC connections surface as
 // a 504 rather than hanging indefinitely. Default 10 s; override via env.
@@ -52,11 +50,7 @@ export function getRpcUrl(): string {
  * every read endpoint into a 500 when it was unset.
  */
 export function simulationSource(): Account {
-  return new Account(
-    process.env.SIMULATION_SOURCE ||
-      "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
-    "0",
-  );
+  return new Account(config.simulationSource, "0");
 }
 
 /** Transaction timeout (seconds) applied to every built transaction. */
@@ -187,7 +181,7 @@ function buildTx(
   const contract = new Contract(contractId);
   return new TransactionBuilder(account, {
     fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
+    networkPassphrase: config.networkPassphrase,
   })
     .addOperation(contract.call(method, ...args))
     .setTimeout(TX_TIMEOUT_S)

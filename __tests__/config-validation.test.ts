@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "fs";
+import { join } from "path";
+import { Networks } from "@stellar/stellar-sdk";
 import { config, validateConfigAtStartup } from "../src/config.js";
 import { submitRateLimit } from "../src/middleware/job-contract-rate-limit.js";
 
@@ -89,6 +92,105 @@ describe("JSON_BODY_LIMIT validation (#1066)", () => {
   it("JSON_BODY_LIMIT=1mb passes", () => {
     process.env.JSON_BODY_LIMIT = "1mb";
     expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+});
+
+describe("RPC URL and network passphrase (#1076)", () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("defaults to testnet when unset", () => {
+    delete process.env.SOROBAN_RPC_URL;
+    delete process.env.SOROBAN_NETWORK_PASSPHRASE;
+    expect(config.sorobanRpcUrl).toBe("https://soroban-testnet.stellar.org");
+    expect(config.networkPassphrase).toBe(Networks.TESTNET);
+  });
+
+  it("reads overrides live", () => {
+    process.env.SOROBAN_RPC_URL = "https://rpc.example.test";
+    process.env.SOROBAN_NETWORK_PASSPHRASE = Networks.PUBLIC;
+    expect(config.sorobanRpcUrl).toBe("https://rpc.example.test");
+    expect(config.networkPassphrase).toBe(Networks.PUBLIC);
+  });
+
+  it("reads SOROBAN_NETWORK_PASSPHRASE from process.env in exactly one place", () => {
+    const readers = (readdirSync("src", { recursive: true }) as string[])
+      .filter((file) => file.endsWith(".ts"))
+      .flatMap((file) => {
+        const source = readFileSync(join("src", file), "utf8");
+        const reads = source.match(/process\.env\.SOROBAN_NETWORK_PASSPHRASE/g) ?? [];
+        return reads.map(() => file);
+      });
+    expect(readers).toEqual(["config.ts"]);
+  });
+});
+
+describe("token metadata TTL validation (#1077)", () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("keeps the defaults when unset", () => {
+    delete process.env.TOKEN_METADATA_CACHE_TTL_SECONDS;
+    delete process.env.TOKEN_METADATA_FAILURE_TTL_SECONDS;
+    expect(config.tokenMetadataCacheTtlS).toBe(86400);
+    expect(config.tokenMetadataFailureTtlS).toBe(60);
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it.each(["1d", "59"])(
+    "TOKEN_METADATA_CACHE_TTL_SECONDS=%s fails startup naming the variable",
+    (value) => {
+      process.env.TOKEN_METADATA_CACHE_TTL_SECONDS = value;
+      expect(() => validateConfigAtStartup()).toThrow(/TOKEN_METADATA_CACHE_TTL_SECONDS/);
+    },
+  );
+
+  it.each(["1m", "0"])(
+    "TOKEN_METADATA_FAILURE_TTL_SECONDS=%s fails startup naming the variable",
+    (value) => {
+      process.env.TOKEN_METADATA_FAILURE_TTL_SECONDS = value;
+      expect(() => validateConfigAtStartup()).toThrow(/TOKEN_METADATA_FAILURE_TTL_SECONDS/);
+    },
+  );
+});
+
+describe("SIMULATION_SOURCE validation (#1080)", () => {
+  const OLD_ENV = { ...process.env };
+  const DEFAULT_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it.each([
+    ["garbage", "nonsense"],
+    ["a contract ID", "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA"],
+  ])("fails startup naming the variable for %s", (_label, value) => {
+    process.env.SIMULATION_SOURCE = value;
+    expect(() => validateConfigAtStartup()).toThrow(/SIMULATION_SOURCE/);
+  });
+
+  it("uses the built-in default when unset or empty", () => {
+    delete process.env.SIMULATION_SOURCE;
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.simulationSource).toBe(DEFAULT_SOURCE);
+
+    process.env.SIMULATION_SOURCE = "";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.simulationSource).toBe(DEFAULT_SOURCE);
+  });
+
+  it("accepts a valid account address", () => {
+    const source = "GAODBHVR63Z56MVQRBEJSYM2H5423LJ4WAPUUBOFG4JYY72S6ROKVZRX";
+    process.env.SIMULATION_SOURCE = source;
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.simulationSource).toBe(source);
   });
 });
 

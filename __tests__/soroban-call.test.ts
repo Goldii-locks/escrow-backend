@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals";
-import { nativeToScVal } from "@stellar/stellar-sdk";
+import { Networks, nativeToScVal } from "@stellar/stellar-sdk";
 
 const VALID_CONTRACT =
   "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
@@ -129,6 +129,28 @@ describe("simulateRead", () => {
     await expect(simulateRead(VALID_CONTRACT, "get_job")).resolves.toBe(7);
     expect(mockGetAccount).not.toHaveBeenCalled();
   });
+});
+
+describe("network passphrase (#1076)", () => {
+  const previous = process.env.SOROBAN_NETWORK_PASSPHRASE;
+
+  afterEach(() => {
+    if (previous === undefined) delete process.env.SOROBAN_NETWORK_PASSPHRASE;
+    else process.env.SOROBAN_NETWORK_PASSPHRASE = previous;
+  });
+
+  it.each([Networks.PUBLIC, Networks.FUTURENET])(
+    "builds transactions for the configured network (%s)",
+    async (passphrase) => {
+      process.env.SOROBAN_NETWORK_PASSPHRASE = passphrase;
+      mockSimulateTransaction.mockResolvedValue({ result: {} });
+
+      await simulateCall(VALID_CONTRACT, "get_job");
+
+      const tx = mockSimulateTransaction.mock.calls[0][0] as { networkPassphrase: string };
+      expect(tx.networkPassphrase).toBe(passphrase);
+    },
+  );
 });
 
 describe("simulateCall", () => {

@@ -1,16 +1,20 @@
+import { Asset, Networks } from "@stellar/stellar-sdk";
 import {
   DEFAULT_TOKEN_DECIMALS,
   DEFAULT_TOKEN_LABEL,
+  KNOWN_TOKEN_CONTRACTS,
   TOKEN_LABEL_OVERRIDES,
   TokenMetadataError,
   clearTokenMetadataCache,
   formatTokenAmount,
   formatTokenAmountSync,
   getCachedTokenMetadata,
+  getTickerLabel,
   getTokenDecimals,
   getTokenLabel,
   getTokenSymbol,
   isKnownTokenSymbol,
+  isVerifiedToken,
   normalizeTokenSymbol,
   resolveTokenMetadata,
   setTokenMetadataSimulatorForTests,
@@ -20,6 +24,15 @@ import {
 
 const TOKEN_ADDRESS = "CTOKENCONTRACTADDRESS0000000000000000000000000000";
 const OTHER_TOKEN_ADDRESS = "COTHERTOKENCONTRACTADDRESS000000000000000000000";
+
+// Circle's USDC issuers:
+// https://developers.circle.com/stablecoins/usdc-contract-addresses
+const USDC_ISSUERS: Record<string, string> = {
+  [Networks.TESTNET]: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+  [Networks.PUBLIC]: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+};
+const usdcContract = (passphrase: string): string =>
+  new Asset("USDC", USDC_ISSUERS[passphrase]).contractId(passphrase);
 
 function simulator(
   responses: Partial<Record<TokenMetadataViewMethod, unknown>>,
@@ -34,11 +47,15 @@ function simulator(
 }
 
 describe("token metadata registry (#699)", () => {
+  const OLD_ENV = { ...process.env };
+
   beforeEach(() => {
+    delete process.env.SOROBAN_NETWORK_PASSPHRASE;
     clearTokenMetadataCache();
   });
 
   afterEach(() => {
+    process.env = { ...OLD_ENV };
     setTokenMetadataSimulatorForTests(null);
     clearTokenMetadataCache();
   });
@@ -89,13 +106,18 @@ describe("token metadata registry (#699)", () => {
       await expect(getTokenDecimals(OTHER_TOKEN_ADDRESS)).resolves.toBe(6);
     });
 
-    it("falls back to the display label when name() is empty", async () => {
+    it("falls back to the contract's display label when name() is empty", async () => {
       setTokenMetadataSimulatorForTests(
         simulator({ decimals: 7, symbol: "USDC", name: "" }),
       );
 
-      const metadata = await resolveTokenMetadata(TOKEN_ADDRESS);
-      expect(metadata.name).toBe(TOKEN_LABEL_OVERRIDES.USDC);
+      const known = await resolveTokenMetadata(usdcContract(Networks.TESTNET));
+      expect(known.name).toBe(TOKEN_LABEL_OVERRIDES.USDC);
+
+      // A contract that only claims to be USDC must not get USDC's name (#1079).
+      const spoofed = await resolveTokenMetadata(TOKEN_ADDRESS);
+      expect(spoofed.name).toBe(DEFAULT_TOKEN_LABEL);
+      expect(spoofed.symbol).toBe("USDC");
     });
 
     it("throws when decimals() cannot be simulated", async () => {
@@ -186,10 +208,42 @@ describe("token metadata registry (#699)", () => {
   });
 
   describe("label overrides", () => {
-    it("exposes a single static table of display labels", () => {
-      expect(getTokenLabel("USDC")).toBe("USD Coin (Stellar)");
-      expect(getTokenLabel("usdc")).toBe("USD Coin (Stellar)");
-      expect(getTokenLabel("NOT_A_TOKEN")).toBe(DEFAULT_TOKEN_LABEL);
+    it("labels bare tickers from a single static table", () => {
+      expect(getTickerLabel("USDC")).toBe("USD Coin (Stellar)");
+      expect(getTickerLabel("usdc")).toBe("USD Coin (Stellar)");
+      expect(getTickerLabel("NOT_A_TOKEN")).toBe(DEFAULT_TOKEN_LABEL);
+    });
+
+    it("lists exactly the contracts derived from Circle's USDC issuers (#1079)", () => {
+      expect(KNOWN_TOKEN_CONTRACTS).toEqual({
+        [Networks.TESTNET]: { [usdcContract(Networks.TESTNET)]: "USDC" },
+        [Networks.PUBLIC]: { [usdcContract(Networks.PUBLIC)]: "USDC" },
+      });
+    });
+
+    it("verifies a contract only on its own network (#1079)", () => {
+      const testnetUsdc = usdcContract(Networks.TESTNET);
+      const mainnetUsdc = usdcContract(Networks.PUBLIC);
+
+      expect(isVerifiedToken(testnetUsdc)).toBe(true);
+      expect(getTokenLabel(testnetUsdc)).toBe("USD Coin (Stellar)");
+      expect(isVerifiedToken(mainnetUsdc)).toBe(false);
+      expect(getTokenLabel(mainnetUsdc)).toBe(DEFAULT_TOKEN_LABEL);
+
+      process.env.SOROBAN_NETWORK_PASSPHRASE = Networks.PUBLIC;
+      expect(isVerifiedToken(mainnetUsdc)).toBe(true);
+      expect(getTokenLabel(mainnetUsdc)).toBe("USD Coin (Stellar)");
+      expect(isVerifiedToken(testnetUsdc)).toBe(false);
+
+      process.env.SOROBAN_NETWORK_PASSPHRASE = "Some Custom Network ; 2026";
+      expect(isVerifiedToken(mainnetUsdc)).toBe(false);
+    });
+
+    it("never verifies a ticker or an inherited property name (#1079)", () => {
+      for (const value of ["USDC", "constructor", TOKEN_ADDRESS]) {
+        expect(isVerifiedToken(value)).toBe(false);
+        expect(getTokenLabel(value)).toBe(DEFAULT_TOKEN_LABEL);
+      }
     });
 
     it("knows which symbols have a label override", () => {

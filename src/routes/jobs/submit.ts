@@ -9,10 +9,10 @@ import {
   submitBodySchema,
   logger,
   randomUUID,
-  NETWORK_PASSPHRASE,
   server,
   maskAddress,
 } from "./shared.js";
+import { config } from "../../config.js";
 import { rejectedRequestLogMeta, xdrLogMeta } from "../../utils/log-redaction.js";
 
 import {
@@ -76,7 +76,7 @@ router.post(
         },
         produce: async () => {
           const { TransactionBuilder: TB } = await import("@stellar/stellar-sdk");
-          const tx = TB.fromXDR(signedXdr, NETWORK_PASSPHRASE);
+          const tx = TB.fromXDR(signedXdr, config.networkPassphrase);
           const resTx = await server.sendTransaction(tx);
           // Only cache successful submissions. ERROR and TRY_AGAIN_LATER must
           // never be cached: the former would mask the failure as success on

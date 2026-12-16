@@ -68,8 +68,6 @@ import {
   type FeePreviewQuery,
 } from "../../schemas/jobs.js";
 import {
-  RPC_URL,
-  NETWORK_PASSPHRASE,
   server,
   getRpcUrl,
   simulationSource,
@@ -85,9 +83,10 @@ export { maskAddress } from "../../utils/log-redaction.js";
 export function getContractId(): string {
   return config.contractId;
 }
-// The RPC Server, network config and read-simulation source live in
-// utils/soroban-call.ts (#620); re-exported here for the route modules.
-export { NETWORK_PASSPHRASE, server, getRpcUrl, simulationSource, buildSimulationTx };
+// The RPC Server and read-simulation source live in utils/soroban-call.ts
+// (#620); re-exported here for the route modules. The network passphrase is
+// read from config.networkPassphrase (#1076).
+export { server, getRpcUrl, simulationSource, buildSimulationTx };
 
 
 /**
@@ -118,8 +117,8 @@ export function describeNetwork(passphrase: string): string {
  * before serving any traffic with the wrong network config.
  */
 export async function assertRpcNetworkMatches(): Promise<void> {
-  const localPassphrase =
-    process.env.SOROBAN_NETWORK_PASSPHRASE || Networks.TESTNET;
+  const localPassphrase = config.networkPassphrase;
+  const rpcUrl = getRpcUrl();
 
   let rpcPassphrase: string;
   try {
@@ -128,7 +127,7 @@ export async function assertRpcNetworkMatches(): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Startup network check failed – could not reach RPC at ${RPC_URL}: ${msg}`,
+      `Startup network check failed – could not reach RPC at ${rpcUrl}: ${msg}`,
     );
   }
 
@@ -142,7 +141,7 @@ export async function assertRpcNetworkMatches(): Promise<void> {
 
   logger.info("RPC network verified", {
     network: describeNetwork(rpcPassphrase),
-    rpc: RPC_URL,
+    rpc: rpcUrl,
   });
 }
 

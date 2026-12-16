@@ -25,7 +25,7 @@ import { sumLedgerAmounts } from "../utils/audit_ledger_sum_checker.js";
 import logger from "../utils/logger.js";
 import { sendOpsAlert } from "../utils/ops-alerts.js";
 import { config } from "../config.js";
-import { simulationSource, NETWORK_PASSPHRASE } from "../utils/soroban-call.js";
+import { simulationSource } from "../utils/soroban-call.js";
 import { getActiveServer } from "./poller.js";
 
 /** Event types counted as inflows to the escrow. */
@@ -151,7 +151,7 @@ export const readOnChainBalance: BalanceReader = async (contractId, token) => {
   const source = simulationSource();
   const tx = new TransactionBuilder(source, {
     fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
+    networkPassphrase: config.networkPassphrase,
   })
     .addOperation(
       new Contract(token).call("balance", new Address(contractId).toScVal())
