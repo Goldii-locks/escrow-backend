@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from "express";
+import type { NextFunction, Request, RequestHandler, Response } from "express";
 import rateLimit from "express-rate-limit";
 import { config } from "../config.js";
 import logger from "../utils/logger.js";
@@ -32,7 +32,7 @@ function resolveWalletLookupWindowMs(): number {
   }
 }
 
-function sweepWalletLookupBuckets(now: number = Date.now()): void {
+export function sweepWalletLookupBuckets(now: number = Date.now()): void {
   for (const [key, bucket] of walletLookupBuckets) {
     if (now >= bucket.resetAt) {
       walletLookupBuckets.delete(key);
@@ -55,6 +55,11 @@ if (typeof walletLookupSweepTimer.unref === "function") {
   walletLookupSweepTimer.unref();
 }
 
+/** Number of per-IP buckets currently tracked by walletLookupLimiter. */
+export function walletLookupBucketCount(): number {
+  return walletLookupBuckets.size;
+}
+
 export function resetByWalletRateLimitBuckets(): void {
   walletLookupBuckets.clear();
 }
@@ -62,7 +67,8 @@ export function resetByWalletRateLimitBuckets(): void {
 function buildGeneralLimiter() {
   return rateLimit({
     windowMs: config.rateLimitWindowMs,
-    limit: () => (process.env.NODE_ENV === "test" ? 0 : config.rateLimitMax),
+    limit: () => config.rateLimitMax,
+    skip: () => process.env.NODE_ENV === "test",
     standardHeaders: true,
     legacyHeaders: false,
     message: rateLimitMessage,
@@ -72,7 +78,8 @@ function buildGeneralLimiter() {
 function buildStrictLimiter() {
   return rateLimit({
     windowMs: config.rateLimitWindowMs,
-    limit: () => (process.env.NODE_ENV === "test" ? 0 : config.rateLimitMaxStrict),
+    limit: () => config.rateLimitMaxStrict,
+    skip: () => process.env.NODE_ENV === "test",
     standardHeaders: true,
     legacyHeaders: false,
     message: rateLimitMessage,
@@ -107,6 +114,7 @@ let webhookLimiterInstance = buildWebhookLimiter();
  * RATE_LIMIT_WINDOW_MS (or other construction-time setting) is picked up
  * without re-importing the module. Limits themselves are read lazily.
  */
+/** @public Runtime hook: re-read construction-time settings (RATE_LIMIT_WINDOW_MS). */
 export function rebuildLimiters(): void {
   generalLimiterInstance = buildGeneralLimiter();
   strictLimiterInstance = buildStrictLimiter();

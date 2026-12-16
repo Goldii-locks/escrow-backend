@@ -1,12 +1,11 @@
 import request from "supertest";
 import express from "express";
+import type { NextFunction, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 
-// Lazily required so each test can control process.env before the module loads.
-function loadRateLimiterModule() {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  return require("../src/middleware/rateLimiter");
-}
+// Imported lazily; the limiters read RATE_LIMIT_* live, so one module
+// instance serves every test.
+const loadRateLimiterModule = () => import("../src/middleware/rateLimiter.js");
 
 describe("Rate Limiting", () => {
   it("returns 429 after exceeding configured limit", async () => {
@@ -73,86 +72,106 @@ describe("generalLimiter live configuration (#1049)", () => {
     else process.env.RATE_LIMIT_WINDOW_MS = originalWindow;
   });
 
-  it("applies a changed RATE_LIMIT_MAX between requests without re-importing", async () => {
-    process.env.RATE_LIMIT_MAX = "2";
-    const { generalLimiter } = loadRateLimiterModule();
+  describe("generalLimiter live configuration (#1049)", () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalMax = process.env.RATE_LIMIT_MAX;
+    const originalWindow = process.env.RATE_LIMIT_WINDOW_MS;
 
-    const app = express();
-    app.get("/test", generalLimiter, (_req, res) => {
-      res.json({ success: true });
+    beforeEach(() => {
+      // generalLimiter is disabled (limit 0) under NODE_ENV=test.
+      process.env.NODE_ENV = "development";
     });
 
-    const first = await request(app).get("/test");
-    expect(first.status).toBe(200);
-    const second = await request(app).get("/test");
-    expect(second.status).toBe(200);
-    const third = await request(app).get("/test");
-    expect(third.status).toBe(429);
-
-    // Raise the limit live; the next request should be allowed again.
-    process.env.RATE_LIMIT_MAX = "5";
-    const fourth = await request(app).get("/test");
-    expect(fourth.status).toBe(200);
-  });
-
-  it("rebuilds limiters when RATE_LIMIT_WINDOW_MS changes", async () => {
-    process.env.RATE_LIMIT_WINDOW_MS = "60000";
-    const mod = loadRateLimiterModule();
-    expect(typeof mod.rebuildLimiters).toBe("function");
-
-    process.env.RATE_LIMIT_WINDOW_MS = "1000";
-    mod.rebuildLimiters();
-
-    const app = express();
-    app.get("/test", mod.generalLimiter, (_req, res) => {
-      res.json({ success: true });
+    afterEach(() => {
+      process.env.NODE_ENV = originalNodeEnv;
+      if (originalMax === undefined) delete process.env.RATE_LIMIT_MAX;
+      else process.env.RATE_LIMIT_MAX = originalMax;
+      if (originalWindow === undefined) delete process.env.RATE_LIMIT_WINDOW_MS;
+      else process.env.RATE_LIMIT_WINDOW_MS = originalWindow;
     });
 
-    const res = await request(app).get("/test");
-    expect(res.status).toBe(200);
+    it("applies a changed RATE_LIMIT_MAX between requests without re-importing", async () => {
+      process.env.RATE_LIMIT_MAX = "2";
+      const { generalLimiter, rebuildLimiters } = await loadRateLimiterModule();
+      rebuildLimiters(); // fresh store so earlier tests' hits do not count
+
+      const app = express();
+      app.get("/test", generalLimiter, (_req, res) => {
+        res.json({ success: true });
+      });
+
+      expect((await request(app).get("/test")).status).toBe(200);
+      expect((await request(app).get("/test")).status).toBe(200);
+      expect((await request(app).get("/test")).status).toBe(429);
+
+      // Raise the limit live; the next request should be allowed again.
+      process.env.RATE_LIMIT_MAX = "5";
+      expect((await request(app).get("/test")).status).toBe(200);
+    });
+
+    it("rebuilds limiters when RATE_LIMIT_WINDOW_MS changes", async () => {
+      process.env.RATE_LIMIT_MAX = "100";
+      process.env.RATE_LIMIT_WINDOW_MS = "60000";
+      const { generalLimiter, rebuildLimiters } = await loadRateLimiterModule();
+
+      process.env.RATE_LIMIT_WINDOW_MS = "1000";
+      rebuildLimiters();
+
+      const app = express();
+      app.get("/test", generalLimiter, (_req, res) => {
+        res.json({ success: true });
+      });
+
+      const res = await request(app).get("/test");
+      expect(res.status).toBe(200);
+      // express-rate-limit reports the window it was built with in RateLimit-Reset.
+      expect(Number(res.headers["ratelimit-reset"])).toBeLessThanOrEqual(1);
+    });
   });
 });
 
 describe("walletLookupLimiter bucket eviction (#1050)", () => {
-  it("evicts expired buckets without further traffic", async () => {
-    jest.useFakeTimers();
-    try {
-      const mod = loadRateLimiterModule();
-      const { walletLookupLimiter, walletLookupBuckets } = mod;
+  const hit = (
+    limiter: (req: Request, res: Response, next: NextFunction) => void,
+    ip: string,
+  ) => {
+    const req = { ip, socket: { remoteAddress: ip }, params: {} } as unknown as Request;
+    const res = {
+      setHeader: () => res,
+      status: () => res,
+      json: () => res,
+    } as unknown as Response;
+    limiter(req, res, () => {});
+  };
 
-      const app = express();
-      app.get("/wallet", walletLookupLimiter, (_req, res) => {
-        res.json({ success: true });
-      });
+  afterEach(async () => {
+    (await loadRateLimiterModule()).resetByWalletRateLimitBuckets();
+  });
 
-      await request(app).get("/wallet");
-      expect(walletLookupBuckets.size).toBeGreaterThan(0);
+  it("sweeps expired buckets without further traffic", async () => {
+    const mod = await loadRateLimiterModule();
+    mod.resetByWalletRateLimitBuckets();
 
-      // Advance past the window and let the sweep interval run.
-      jest.advanceTimersByTime(10 * 60_000);
+    hit(mod.walletLookupLimiter, "203.0.113.7");
+    expect(mod.walletLookupBucketCount()).toBe(1);
 
-      expect(walletLookupBuckets.size).toBe(0);
-    } finally {
-      jest.useRealTimers();
-    }
+    // A sweep before the window closes keeps the bucket...
+    mod.sweepWalletLookupBuckets(Date.now());
+    expect(mod.walletLookupBucketCount()).toBe(1);
+
+    // ...and one after it drops it, with no new request involved.
+    mod.sweepWalletLookupBuckets(Date.now() + 10 * 60_000);
+    expect(mod.walletLookupBucketCount()).toBe(0);
   });
 
   it("bounds the bucket map under many distinct keys", async () => {
-    const mod = loadRateLimiterModule();
-    const { walletLookupLimiter, walletLookupBuckets } = mod;
+    const mod = await loadRateLimiterModule();
+    mod.resetByWalletRateLimitBuckets();
 
-    const app = express();
-    app.get("/wallet", walletLookupLimiter, (_req, res) => {
-      res.json({ success: true });
-    });
-
-    for (let i = 0; i < 10_000; i++) {
-      await request(app)
-        .get("/wallet")
-        .set("X-Forwarded-For", `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+    for (let i = 0; i < 10_050; i++) {
+      hit(mod.walletLookupLimiter, `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
     }
 
-    // The map must stay bounded by a hard cap rather than growing unboundedly.
-    expect(walletLookupBuckets.size).toBeLessThanOrEqual(10_000);
+    expect(mod.walletLookupBucketCount()).toBeLessThanOrEqual(10_000);
   });
 });

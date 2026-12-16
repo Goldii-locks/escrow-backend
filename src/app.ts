@@ -110,7 +110,7 @@ function emailPublicBaseUrlProblem(env: NodeJS.ProcessEnv): string | null {
  * (e.g. "not a url") or one carrying a non-root path fails boot loudly
  * instead of silently disabling CORS for that origin.
  */
-export function assertAllowedOrigins(
+function assertAllowedOrigins(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   validateAllowedOrigins(env.ALLOWED_ORIGINS);

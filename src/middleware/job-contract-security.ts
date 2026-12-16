@@ -2,8 +2,8 @@ import type { NextFunction, Request, Response } from "express";
 
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:3000"];
 
-function parseAllowedOriginEntries(): string[] {
-  const configured = process.env.ALLOWED_ORIGINS?.trim();
+function parseAllowedOriginEntries(raw: string | undefined = process.env.ALLOWED_ORIGINS): string[] {
+  const configured = raw?.trim();
   if (!configured) {
     return [];
   }
@@ -18,6 +18,7 @@ export function getAllowedOrigins(): string[] {
   if (entries.length === 0) {
     return DEFAULT_ALLOWED_ORIGINS;
   }
+  validateAllowedOrigins();
   return entries.map((entry) => {
     let url: URL;
     try {
@@ -31,8 +32,8 @@ export function getAllowedOrigins(): string[] {
   });
 }
 
-export function validateAllowedOrigins(): void {
-  const entries = parseAllowedOriginEntries();
+export function validateAllowedOrigins(raw: string | undefined = process.env.ALLOWED_ORIGINS): void {
+  const entries = parseAllowedOriginEntries(raw);
   for (const entry of entries) {
     let url: URL;
     try {
