@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { OPS_ALERT_TIMEOUT_MS } from "./ops-alerts.js";
 
 // ---------------------------------------------------------------------------
 // Optional error reporting (#895)
@@ -100,6 +101,7 @@ function createHttpTransport(dsn: string): ErrorTransport {
         "X-Sentry-Auth": auth,
       },
       body: envelope,
+      signal: AbortSignal.timeout(OPS_ALERT_TIMEOUT_MS),
     }).catch(() => {});
   };
 }

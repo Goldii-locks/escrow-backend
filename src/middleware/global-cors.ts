@@ -16,12 +16,15 @@ export const CORS_ALLOWED_HEADERS = [
   "Authorization",
   "X-API-Key",
 ];
-/** Response headers browsers may read cross-origin (#936). */
+/** Response headers browsers may read cross-origin (#936, #1051). */
 export const CORS_EXPOSED_HEADERS = [
   "X-Request-Id",
   "RateLimit-Limit",
   "RateLimit-Remaining",
   "RateLimit-Reset",
+  "X-RateLimit-Limit",
+  "X-RateLimit-Remaining",
+  "X-RateLimit-Reset",
   "Retry-After",
 ];
 

@@ -30,7 +30,10 @@ export interface OpsAlert {
 /** Injected by tests; receives the resolved URL and the alert. */
 export type OpsAlertTransport = (url: string, alert: OpsAlert) => void | Promise<void>;
 
-/** Hard upper bound on a single alert delivery attempt. */
+/**
+ * Hard upper bound on a single alert delivery attempt. Shared with the Sentry
+ * HTTP transport so both outbound transports use the same 5s bound.
+ */
 export const OPS_ALERT_TIMEOUT_MS = 5000;
 
 let transportOverride: OpsAlertTransport | null = null;

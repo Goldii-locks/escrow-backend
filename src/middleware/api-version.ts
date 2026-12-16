@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import config from "../config.js";
 import logger from "../utils/logger.js";
 import { maskAddress } from "../utils/log-redaction.js";
 
@@ -6,8 +7,8 @@ import { maskAddress } from "../utils/log-redaction.js";
 const maskAddressesInPath = (url: string): string =>
   url.replace(/[GC][A-Z2-7]{55}/g, (addr) => maskAddress(addr));
 
-/** Matches the versioned prefix: /api/v1, /api/v1/..., /api/v1?... */
-const VERSIONED_PATH = /^\/api\/v1(?:[/?]|$)/;
+/** Matches the versioned prefix: /api/v1, /api/v1/..., /api/v1?... (case-insensitive) */
+const VERSIONED_PATH = /^\/api\/v1(?:[/?]|$)/i;
 
 let legacyRequestCount = 0;
 
@@ -19,14 +20,6 @@ export function getLegacyRequestCount(): number {
 /** Resets the legacy request counter (for testing). */
 export function resetLegacyRequestCount(): void {
   legacyRequestCount = 0;
-}
-
-function getSunsetHttpDate(): string | undefined {
-  const raw = process.env.LEGACY_API_SUNSET;
-  if (!raw || raw.trim() === "") return undefined;
-  const date = new Date(raw.trim());
-  if (Number.isNaN(date.getTime())) return undefined;
-  return date.toUTCString();
 }
 
 export type LegacyApiRequest = Request & {
@@ -50,12 +43,12 @@ export function legacyApiDeprecation(req: Request, res: Response, next: NextFunc
 
     res.setHeader("Deprecation", "true");
 
-    const successorPath = req.originalUrl.replace(/^\/api(?=\/|\?|$)/, "/api/v1");
+    const successorPath = req.originalUrl.replace(/^\/api(?=\/|\?|$)/i, "/api/v1");
     res.setHeader("Link", `<${successorPath}>; rel="successor-version"`);
 
-    const sunset = getSunsetHttpDate();
+    const sunset = config.legacyApiSunset;
     if (sunset) {
-      res.setHeader("Sunset", sunset);
+      res.setHeader("Sunset", sunset.toUTCString());
     }
 
     logger.info("Legacy unversioned API request", {
