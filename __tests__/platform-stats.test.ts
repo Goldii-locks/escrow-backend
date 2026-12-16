@@ -85,7 +85,11 @@ describe("platform_stats maintenance (#1085)", () => {
   const FACTORY = "CFACTORY";
   let ledger = 0;
 
-  function ev(contractId: string, eventType: string, data: Record<string, unknown>): EventRow {
+  function ev(
+    contractId: string,
+    eventType: string,
+    data: Record<string, unknown>,
+  ): EventRow & { timestamp: number } {
     ledger += 1;
     return {
       contractId,
