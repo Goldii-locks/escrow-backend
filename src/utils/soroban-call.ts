@@ -67,10 +67,11 @@ type SimulateResponse = Awaited<ReturnType<Server["simulateTransaction"]>>;
 /**
  * Map a Soroban simulation error string to an HTTP status + client-safe
  * message:
+ *  - Contract error code → mapped status, or 422 when the code is unknown
  *  - Upstream RPC timeout → 504
- *  - Missing / unregistered contract → 404 (Contract not found)
  *  - Missing source account → 404 (Account not found)
- *  - Contract assertion / revert (error codes) → 422
+ *  - Missing / unregistered contract → 404 (Contract not found)
+ *  - Contract assertion / revert without a code → 422
  *  - Everything else → 500
  */
 import { getContractError, type ContractType } from "./contract-errors.js";
@@ -86,28 +87,9 @@ export function classifySimError(
   rawError: string,
   contractType?: ContractType,
 ): SimErrorClassification {
-  // 504 – upstream RPC stalled or timed out (#691)
-  if (/timeout|ETIMEDOUT|ECONNRESET|socket hang up|request timeout|connect timeout/i.test(rawError)) {
-    return { status: 504, message: "Upstream RPC timeout" };
-  }
-
-  // 404 – source account missing on the network
-  if (/missing account|account not found/i.test(rawError)) {
-    return { status: 404, message: "Source account not found on network" };
-  }
-
-  // 404 – contract missing / unregistered on the network (never map contract error codes to 404)
-  if (
-    /Error\(Storage,\s*MissingValue\)/i.test(rawError) ||
-    /\bcontract not found\b/i.test(rawError) ||
-    /\bContractNotFound\b/i.test(rawError) ||
-    /\bno such contract\b/i.test(rawError) ||
-    /\bnot found\b|\bNotFound\b/i.test(rawError)
-  ) {
-    return { status: 404, message: "Contract not found on network" };
-  }
-
-  // 422 (or mapped status) – contract executed but reverted / assertion failed
+  // 422 (or mapped status) – the contract ran and rejected the call. Checked
+  // first (#1073): host diagnostics around an error code often contain wording
+  // such as "not found" that the text patterns below would misclassify.
   const contractErrMatch =
     rawError.match(/Error\(Contract,\s*#?(\d+)\)/i) ||
     rawError.match(/contract error #?(\d+)/i);
@@ -128,6 +110,30 @@ export function classifySimError(
       code,
     };
   }
+
+  // 504 – upstream RPC stalled or timed out (#691)
+  if (/timeout|ETIMEDOUT|ECONNRESET|socket hang up|request timeout|connect timeout/i.test(rawError)) {
+    return { status: 504, message: "Upstream RPC timeout" };
+  }
+
+  // 404 – source account missing on the network
+  if (/missing account|account not found/i.test(rawError)) {
+    return { status: 404, message: "Source account not found on network" };
+  }
+
+  // 404 – contract missing / unregistered on the network. Contract error codes
+  // were handled above, so they can never become a 404 here.
+  if (
+    /Error\(Storage,\s*MissingValue\)/i.test(rawError) ||
+    /\bcontract not found\b/i.test(rawError) ||
+    /\bContractNotFound\b/i.test(rawError) ||
+    /\bno such contract\b/i.test(rawError) ||
+    /\bnot found\b|\bNotFound\b/i.test(rawError)
+  ) {
+    return { status: 404, message: "Contract not found on network" };
+  }
+
+  // 422 – contract trapped without reporting an error code
   if (/revert|assert|panic|trap/i.test(rawError)) {
     return { status: 422, message: "Contract execution reverted" };
   }

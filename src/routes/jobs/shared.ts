@@ -76,6 +76,7 @@ import {
   buildSimulationTx,
 } from "../../utils/soroban-call.js";
 import logger from "../../utils/logger.js";
+import { redactUrl, redactUrlsInText } from "../../utils/log-redaction.js";
 import { isValidStellarContractId } from "../../utils/stellar.js";
 import { randomUUID } from "crypto";
 
@@ -128,7 +129,7 @@ export async function assertRpcNetworkMatches(): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Startup network check failed – could not reach RPC at ${RPC_URL}: ${msg}`,
+      `Startup network check failed – could not reach RPC at ${redactUrl(RPC_URL)}: ${redactUrlsInText(msg)}`,
     );
   }
 
@@ -142,7 +143,7 @@ export async function assertRpcNetworkMatches(): Promise<void> {
 
   logger.info("RPC network verified", {
     network: describeNetwork(rpcPassphrase),
-    rpc: RPC_URL,
+    rpc: redactUrl(RPC_URL),
   });
 }
 

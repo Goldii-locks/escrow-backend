@@ -15,6 +15,7 @@ import { assertRpcNetworkMatches } from "./routes/jobs.js";
 import { handleUncaughtException, registerShutdownHandlers } from "./shutdown.js";
 import { formatError } from "./utils/format-error.js";
 import logger from "./utils/logger.js";
+import { redactUrlsInText } from "./utils/log-redaction.js";
 import { captureError, initErrorReporting } from "./utils/error-reporting.js";
 import { sendOpsAlert } from "./utils/ops-alerts.js";
 
@@ -80,13 +81,13 @@ export async function main(deps: StartupDeps = {}): Promise<void> {
   try {
     await (deps.assertRpcNetworkMatches ?? assertRpcNetworkMatches)();
   } catch (err) {
-    logger.error("Startup network check failed – shutting down", {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    // #1074: the RPC URL may carry an API key; never log or alert it whole.
+    const error = redactUrlsInText(err instanceof Error ? err.message : String(err));
+    logger.error("Startup network check failed – shutting down", { error });
     sendOpsAlert({
       severity: "critical",
       title: "Startup network check failed",
-      details: { error: err instanceof Error ? err.message : String(err) },
+      details: { error },
     });
     (deps.exit ?? process.exit)(1);
     return;

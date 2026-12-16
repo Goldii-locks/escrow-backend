@@ -51,6 +51,7 @@ import { formatError } from "../utils/format-error.js";
 import { config } from "../config.js";
 import { rpcAllowHttp } from "../utils/rpc-allow-http.js";
 import logger from "../utils/logger.js";
+import { redactUrl, redactUrlsInText } from "../utils/log-redaction.js";
 import { captureError } from "../utils/error-reporting.js";
 import { sendOpsAlert } from "../utils/ops-alerts.js";
 import { stringifyWithBigInt } from "../utils/safe-json.js";
@@ -103,8 +104,8 @@ async function selectRpcNode(): Promise<void> {
   if (!selected) return;
   if (selected.nodeUrl !== activeNodeUrl) {
     logger.warn("Switching indexer RPC node", {
-      from: activeNodeUrl,
-      to: selected.nodeUrl,
+      from: redactUrl(activeNodeUrl),
+      to: redactUrl(selected.nodeUrl),
     });
   }
   activeNodeUrl = selected.nodeUrl;
@@ -1291,13 +1292,14 @@ export async function pollEvents(): Promise<boolean> {
       return false;
     }
     const totalElapsed = performance.now() - pollStart;
+    const errorMessage = redactUrlsInText(formatError(err));
     const consecutiveFailures = failureMonitor.recordFailure("poll", {
-      error: formatError(err),
+      error: errorMessage,
       operation: "poll_events",
     });
 
     logger.error("Error polling events", {
-      error: formatError(err),
+      error: errorMessage,
       consecutiveFailures,
       elapsedMs: Math.round(totalElapsed),
     });
