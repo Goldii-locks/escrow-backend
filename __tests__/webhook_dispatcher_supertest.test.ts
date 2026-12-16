@@ -173,7 +173,7 @@ describe("webhook_dispatcher supertest validations (#521)", () => {
     const res = await request(app)
       .post("/api/webhooks/unsubscribe")
       .send({
-        contract_id: "CNONEXISTENT",
+        contract_id: "CBQWCYLBMFQWCYLBMFQWCYLBMFQWCYLBMFQWCYLBMFQWCYLBMFQWCV5G",
         webhook_url: "https://example.com/hook",
       })
       .expect(404);
@@ -191,6 +191,45 @@ describe("webhook_dispatcher supertest validations (#521)", () => {
       .expect(400);
 
     expect(res.body.success).toBe(false);
+  });
+
+  it("rejects non-string contract_id and webhook_url with 400 and no error-level log on both subscribe and unsubscribe (#1139)", async () => {
+    const malformedBodies = [
+      { contract_id: {}, webhook_url: 123 },
+      { contract_id: CONTRACT_A, webhook_url: 123 },
+      { contract_id: {}, webhook_url: "https://example.com/hook" },
+    ];
+
+    for (const body of malformedBodies) {
+      const subRes = await request(app)
+        .post("/api/webhooks/subscribe")
+        .send(body)
+        .expect(400);
+      expect(subRes.body).toEqual({
+        success: false,
+        error: "contract_id and webhook_url must be strings",
+      });
+
+      const unsubRes = await request(app)
+        .post("/api/webhooks/unsubscribe")
+        .send(body)
+        .expect(400);
+      expect(unsubRes.body).toEqual({
+        success: false,
+        error: "contract_id and webhook_url must be strings",
+      });
+    }
+
+    const badContractRes = await request(app)
+      .post("/api/webhooks/unsubscribe")
+      .send({ contract_id: "not-a-contract-id", webhook_url: "https://example.com/hook" })
+      .expect(400);
+    expect(badContractRes.body).toEqual({
+      success: false,
+      error: "Invalid contract_id",
+    });
+
+    expect(mockLogger.error).not.toHaveBeenCalled();
   });
 
   it("completes the suite without leaving dangling network sockets", async () => {

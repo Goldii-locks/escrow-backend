@@ -210,8 +210,9 @@ describe("POST /api/webhooks/unsubscribe – HTTP", () => {
   });
 
   it("returns 200 on successful unsubscribe", async () => {
+    const validContract = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
     addSubscription(
-      "CA3D5K7UXYZ123456789012345678901234567890123456789012345678901",
+      validContract,
       "https://example.com/hook",
       ["fund"]
     );
@@ -219,7 +220,7 @@ describe("POST /api/webhooks/unsubscribe – HTTP", () => {
     const res = await request(app)
       .post("/api/webhooks/unsubscribe")
       .send({
-        contract_id: "CA3D5K7UXYZ123456789012345678901234567890123456789012345678901",
+        contract_id: validContract,
         webhook_url: "https://example.com/hook",
       })
       .expect(200);
@@ -231,7 +232,7 @@ describe("POST /api/webhooks/unsubscribe – HTTP", () => {
     const res = await request(app)
       .post("/api/webhooks/unsubscribe")
       .send({
-        contract_id: "CNONEXISTENT",
+        contract_id: "CBQWCYLBMFQWCYLBMFQWCYLBMFQWCYLBMFQWCYLBMFQWCYLBMFQWCV5G",
         webhook_url: "https://example.com/hook",
       })
       .expect(404);
