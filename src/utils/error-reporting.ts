@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import logger from "./logger.js";
 
+/** Hard upper bound on one Sentry send (#1060); matches the ops-alert bound. */
+const SENTRY_TRANSPORT_TIMEOUT_MS = 5000;
+
 // ---------------------------------------------------------------------------
 // Optional error reporting (#895)
 // ---------------------------------------------------------------------------
@@ -101,6 +104,7 @@ function createHttpTransport(dsn: string): ErrorTransport {
         "X-Sentry-Auth": auth,
       },
       body: envelope,
+      signal: AbortSignal.timeout(SENTRY_TRANSPORT_TIMEOUT_MS),
     }).catch(() => {});
   };
 }

@@ -66,6 +66,23 @@ export const webhookLimiter = rateLimit({
   skip: () => process.env.NODE_ENV === "test",
 });
 
+function setRateLimitHeaders(
+  res: Response,
+  limit: number,
+  remaining: number,
+  resetAt: number,
+): void {
+  const resetSeconds = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
+  res.setHeader("RateLimit-Limit", String(limit));
+  res.setHeader("RateLimit-Remaining", String(remaining));
+  res.setHeader("RateLimit-Reset", String(resetSeconds));
+  res.setHeader("Retry-After", String(resetSeconds));
+  // Legacy headers kept for one release for clients still reading them.
+  res.setHeader("X-RateLimit-Limit", String(limit));
+  res.setHeader("X-RateLimit-Remaining", String(remaining));
+  res.setHeader("X-RateLimit-Reset", String(Math.ceil(resetAt / 1000)));
+}
+
 export function walletLookupLimiter(req: Request, res: Response, next: NextFunction): void {
   const key = req.ip || req.socket.remoteAddress || "unknown";
   const now = Date.now();
@@ -80,9 +97,7 @@ export function walletLookupLimiter(req: Request, res: Response, next: NextFunct
   bucket.count += 1;
 
   const remaining = Math.max(0, walletLookupMax - bucket.count);
-  res.setHeader("X-RateLimit-Limit", String(walletLookupMax));
-  res.setHeader("X-RateLimit-Remaining", String(remaining));
-  res.setHeader("X-RateLimit-Reset", String(Math.ceil(bucket.resetAt / 1000)));
+  setRateLimitHeaders(res, walletLookupMax, remaining, bucket.resetAt);
 
   if (bucket.count > walletLookupMax) {
     const address = typeof req.params?.address === "string" ? req.params.address : undefined;
