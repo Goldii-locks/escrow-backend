@@ -40,7 +40,7 @@ export type OpsAlertTransport = (url: string, alert: OpsAlert) => void | Promise
 export const OPS_ALERT_TIMEOUT_MS = 5000;
 
 /** Upper bound on the dedup map so it cannot grow without bound. */
-export const OPS_ALERT_DEDUP_MAX_ENTRIES = 500;
+const OPS_ALERT_DEDUP_MAX_ENTRIES = 500;
 
 let transportOverride: OpsAlertTransport | null = null;
 const lastSentAtByTitle = new Map<string, number>();

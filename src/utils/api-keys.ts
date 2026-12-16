@@ -4,8 +4,9 @@ import type { Request } from "express";
 export function configuredApiKeys(
   pluralEnvName: string,
   singularEnvName: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  const candidates = [process.env[pluralEnvName], process.env[singularEnvName]];
+  const candidates = [env[pluralEnvName], env[singularEnvName]];
   const configured = candidates.find((value) => value !== undefined && value.trim() !== "");
   return configured
     ?.split(",")
@@ -14,21 +15,19 @@ export function configuredApiKeys(
 }
 
 export function hasConfiguredApiKeys(
+  env: NodeJS.ProcessEnv,
   pluralEnvName: string,
   singularEnvName: string,
 ): boolean {
-  return configuredApiKeys(pluralEnvName, singularEnvName).length > 0;
+  return configuredApiKeys(pluralEnvName, singularEnvName, env).length > 0;
 }
 
 export function getProvidedApiKey(req: Request): string | undefined {
-  const headerKey = req.headers["x-api-key"];
-  const apiKey = Array.isArray(headerKey) ? headerKey[0] : headerKey;
-  if (apiKey && apiKey.trim() !== "") return apiKey.trim();
+  const headerKey = req.header("x-api-key")?.trim();
+  if (headerKey) return headerKey;
 
-  const auth = req.headers.authorization;
-  const authValue = Array.isArray(auth) ? auth[0] : auth;
-  const match = authValue?.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : undefined;
+  const match = req.header("authorization")?.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || undefined;
 }
 
 export function matchingApiKeyIndex(

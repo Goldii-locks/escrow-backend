@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { logger } from "./logger";
+import logger from "./logger.js";
 
 // ---------------------------------------------------------------------------
 // Optional error reporting (#895)
