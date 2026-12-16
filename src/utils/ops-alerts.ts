@@ -128,12 +128,15 @@ async function deliverOpsAlert(url: string, alert: OpsAlert): Promise<void> {
   const timer = setTimeout(() => controller.abort(), OPS_ALERT_TIMEOUT_MS);
   timer.unref?.();
   try {
-    await fetch(url, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(buildOpsAlertPayload(alert)),
       signal: controller.signal,
     });
+    if (!res.ok) {
+      throw new Error(`Ops alert webhook returned ${res.status}`);
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -162,13 +165,23 @@ export function sendOpsAlert(alert: OpsAlert): void {
       });
       return;
     }
+    // Claim the dedup slot up front so a burst of identical alerts sends once.
     // Re-insert so the entry moves to the end (most recent) for eviction order.
     lastSentAtByTitle.delete(dedupKey);
     lastSentAtByTitle.set(dedupKey, now);
     pruneDedupMap(now, minIntervalMs);
 
+    // A failed delivery (network error, or a 4xx/5xx from #1061) must not
+    // suppress the next attempt, so release the slot we claimed above.
+    const releaseSlot = (): void => {
+      if (lastSentAtByTitle.get(dedupKey) === now) {
+        lastSentAtByTitle.delete(dedupKey);
+      }
+    };
+
     const transport = transportOverride ?? deliverOpsAlert;
     void Promise.resolve(transport(url, alert)).catch((err) => {
+      releaseSlot();
       logger.warn("Ops alert delivery failed", {
         title: alert.title,
         error: err instanceof Error ? err.message : String(err),

@@ -50,13 +50,53 @@ function testAwareFallback(testValue: number, prodValue: number): number {
   return IS_TEST_ENV ? testValue : prodValue;
 }
 
+const BYTE_UNITS: Record<string, number> = {
+  b: 1,
+  kb: 1024,
+  mb: 1024 ** 2,
+  gb: 1024 ** 3,
+  tb: 1024 ** 4,
+  pb: 1024 ** 5,
+};
+
+/**
+ * Parse a body-size string such as "64kb" or "1mb" (1024-based, a bare number
+ * is bytes), the same format express.json() accepts. Returns null when the
+ * value is not a valid size.
+ */
+function parseByteSize(raw: string): number | null {
+  const match = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb|tb|pb)?$/i.exec(raw.trim());
+  if (!match) return null;
+  const unit = (match[2] ?? "b").toLowerCase();
+  const value = Math.floor(parseFloat(match[1]) * BYTE_UNITS[unit]);
+  return Number.isFinite(value) ? value : null;
+}
+
 export const config = {
   get contractId(): string {
     return (process.env.CONTRACT_ID || "").trim();
   },
 
   get jsonBodyLimit(): string {
-    return (process.env.JSON_BODY_LIMIT || "64kb").trim() || "64kb";
+    const raw = (process.env.JSON_BODY_LIMIT || "64kb").trim() || "64kb";
+    const parsed = parseByteSize(raw);
+    if (parsed === null || parsed <= 0) {
+      throw new Error(
+        `Invalid environment variable JSON_BODY_LIMIT=${JSON.stringify(raw)}: ` +
+          `expected a positive byte size (e.g. "64kb", "1mb")`,
+      );
+    }
+    const allowLarge =
+      (process.env.JSON_BODY_LIMIT_ALLOW_LARGE || "").trim().toLowerCase() ===
+      "true";
+    const maxBytes = 1024 * 1024;
+    if (!allowLarge && parsed > maxBytes) {
+      throw new Error(
+        `Invalid environment variable JSON_BODY_LIMIT=${JSON.stringify(raw)}: ` +
+          `must be <= 1mb unless JSON_BODY_LIMIT_ALLOW_LARGE=true`,
+      );
+    }
+    return raw;
   },
 
   // RPC / Stellar
@@ -301,5 +341,28 @@ export function validateConfigAtStartup(): void {
   for (const [prefix, { defaultMax, defaultWindowMs }] of routeRateLimitEnvs) {
     readIntEnv(`${prefix}_MAX`, defaultMax, 1);
     readIntEnv(`${prefix}_WINDOW_MS`, defaultWindowMs, 1);
+  }
+  validateRelationships();
+}
+
+/** Throw at startup when related numeric settings violate their ordering. */
+function validateRelationships(): void {
+  if (config.pollIntervalMs > config.pollIntervalMaxMs) {
+    throw new Error(
+      `Invalid configuration: POLL_INTERVAL_MS (${config.pollIntervalMs}) ` +
+        `must not exceed POLL_INTERVAL_MAX_MS (${config.pollIntervalMaxMs})`,
+    );
+  }
+  if (config.indexerRpcInitialBackoffMs > config.indexerRpcMaxBackoffMs) {
+    throw new Error(
+      `Invalid configuration: INDEXER_RPC_INITIAL_BACKOFF_MS (${config.indexerRpcInitialBackoffMs}) ` +
+        `must not exceed INDEXER_RPC_MAX_BACKOFF_MS (${config.indexerRpcMaxBackoffMs})`,
+    );
+  }
+  if (config.readyMaxPollAgeMs <= config.pollIntervalMs) {
+    throw new Error(
+      `Invalid configuration: READY_MAX_POLL_AGE_MS (${config.readyMaxPollAgeMs}) ` +
+        `must be greater than POLL_INTERVAL_MS (${config.pollIntervalMs})`,
+    );
   }
 }
