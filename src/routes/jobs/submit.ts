@@ -12,6 +12,7 @@ import {
   NETWORK_PASSPHRASE,
   server,
   maskAddress,
+  TransactionBuilder,
 } from "./shared.js";
 import { rejectedRequestLogMeta, xdrLogMeta } from "../../utils/log-redaction.js";
 
@@ -23,6 +24,7 @@ import {
 import { cachedSingleFlight } from "./dedupe.js";
 import { safeCacheSet } from "../../utils/cache.js";
 import {
+  classifyRejectedSubmit,
   classifySubmitError,
 } from "./errors.js";
 
@@ -57,6 +59,17 @@ router.post(
       ...(sourceAddress && { sourceAddress: maskAddress(sourceAddress) }),
     });
 
+    // Decode before the cache / single-flight / RPC path: an undecodable
+    // envelope is a client error, not a submission failure (#1089).
+    let tx: ReturnType<typeof TransactionBuilder.fromXDR>;
+    try {
+      tx = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
+    } catch {
+      logger.warn("Malformed transaction XDR", { traceId, ...xdrLogMeta(signedXdr) });
+      sendError(res, 400, "Malformed transaction XDR");
+      return;
+    }
+
     try {
       const cacheKey = submitCacheKey(signedXdr);
       const sourceRef = { current: "rpc" as "cache" | "in-flight" | "rpc" };
@@ -75,8 +88,6 @@ router.post(
           }
         },
         produce: async () => {
-          const { TransactionBuilder: TB } = await import("@stellar/stellar-sdk");
-          const tx = TB.fromXDR(signedXdr, NETWORK_PASSPHRASE);
           const resTx = await server.sendTransaction(tx);
           // Only cache successful submissions. ERROR and TRY_AGAIN_LATER must
           // never be cached: the former would mask the failure as success on
@@ -105,9 +116,9 @@ router.post(
           typeof txResult?.errorResult === "string"
             ? (txResult.errorResult as string)
             : JSON.stringify(txResult?.errorResult ?? txResult);
-        logger.warn("Transaction rejected by network", { traceId, detail: rawDetail });
-        const { status, message } = classifySubmitError(rawDetail);
-        sendError(res, status === 500 ? 422 : status, message);
+        const { status, message, errorCode } = classifyRejectedSubmit(txResult.errorResult);
+        logger.warn("Transaction rejected by network", { traceId, errorCode, detail: rawDetail });
+        sendError(res, status, message, errorCode);
         return;
       }
       if (txStatus === "TRY_AGAIN_LATER") {

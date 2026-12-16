@@ -913,7 +913,21 @@ paths:
         '200':
           description: Transaction submitted result
         '400':
-          description: Invalid transaction payload
+          description: Invalid transaction payload or undecodable transaction XDR
+        '422':
+          description: Transaction rejected by the network
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  error:
+                    type: string
+                  errorCode:
+                    type: string
+                    description: Network result code, e.g. tx_bad_seq, when available.
         '429':
           description: Rate limit exceeded (SUBMIT_RATE_MAX)
 

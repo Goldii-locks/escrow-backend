@@ -83,13 +83,21 @@ export function resetBuildTxCache(): void {
   buildTxCache.flushAll();
   inFlightBuildTxRequests.clear();
 }
+
+/**
+ * Cache key for a build-tx request. `args` may serialise to tens of kilobytes,
+ * so only their SHA-256 digest goes into the key (#1092). The `<contractId>:`
+ * prefix is what `invalidateContractCaches` matches on. base64url (43 chars)
+ * rather than hex keeps the key under 200 chars for every allowed method.
+ */
 export function buildTxCacheKey(
   contractId: string,
   method: string,
   sourceAddress: string,
   args: unknown[],
 ): string {
-  return `${contractId}:${method}:${sourceAddress}:${JSON.stringify(args)}`;
+  const argsDigest = createHash("sha256").update(JSON.stringify(args)).digest("base64url");
+  return `${contractId}:${method}:${sourceAddress}:${argsDigest}`;
 }
 
 export const TIME_REMAINING_CACHE_TTL = config.timeRemainingCacheTtlS;
@@ -158,7 +166,8 @@ export function invalidateContractCaches(contractId: string): void {
  * Cache key for a partial-release build. The amount and source address are
  * part of the key because each combination produces a different unsigned
  * transaction — keying on the contract and milestone alone would serve one
- * caller another caller's XDR.
+ * caller another caller's XDR. Leading zeros are dropped from the amount: the
+ * schema accepts any number of them, which would leave the key unbounded (#1092).
  */
 export function partialReleaseCacheKey(
   contractId: string,
@@ -166,7 +175,8 @@ export function partialReleaseCacheKey(
   amount: unknown,
   sourceAddress: string,
 ): string {
-  return `${contractId}:${index}:${String(amount)}:${sourceAddress}`;
+  const normalizedAmount = String(amount).replace(/^0+(?=\d)/, "");
+  return `${contractId}:${index}:${normalizedAmount}:${sourceAddress}`;
 }
 
 // ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
-import { xdr } from "@stellar/stellar-sdk";
+import { StrKey, xdr } from "@stellar/stellar-sdk";
 
 const mockGetTransaction = jest.fn<(hash: string) => Promise<unknown>>();
 
@@ -31,18 +31,38 @@ function resultXdr(code: "txSuccess" | "txFailed") {
   return { feeCharged: 100n, result: { type: code } };
 }
 
-function contractErrorEvent(code: number) {
-  return {
+const ESCROW_ID = Buffer.alloc(32, 1);
+const FACTORY_ID = Buffer.alloc(32, 2);
+
+/** Diagnostic event round-tripped through base64, as the RPC client decodes it. */
+function diagnosticEvent(
+  data: xdr.ScVal,
+  opts: { topics?: xdr.ScVal[]; contractId?: Uint8Array } = {},
+): xdr.DiagnosticEvent {
+  const { topics = [xdr.ScVal.scvSymbol("error")], contractId = ESCROW_ID } = opts;
+  const event = new xdr.DiagnosticEvent({
     inSuccessfulContractCall: false,
-    event: {
-      body: {
-        v0: {
-          topics: [xdr.ScVal.scvSymbol("error")],
-          data: xdr.ScVal.scvError(xdr.ScError.sceContract(code)),
-        },
-      },
-    },
-  };
+    event: new xdr.ContractEvent({
+      ext: xdr.ExtensionPoint.v0(),
+      contractId: new xdr.ContractId(contractId),
+      type: xdr.ContractEventType.diagnostic,
+      body: xdr.ContractEventBody.v0(new xdr.ContractEventV0({ topics, data })),
+    }),
+  });
+  return xdr.DiagnosticEvent.fromXdr(event.toXdr("base64"), "base64");
+}
+
+const contractErrorVal = (code: number): xdr.ScVal =>
+  xdr.ScVal.scvError(xdr.ScError.sceContract(code));
+
+async function failedTxError(events?: xdr.DiagnosticEvent[]): Promise<string> {
+  mockGetTransaction.mockResolvedValue({
+    status: "FAILED", ledger: 99, createdAt: 1700000001,
+    resultXdr: resultXdr("txFailed"),
+    diagnosticEventsXdr: events,
+  });
+  const res = await request(buildApp()).get(`/api/jobs/tx/${HASH}`).expect(200);
+  return res.body.data.error;
 }
 
 beforeEach(() => {
@@ -77,16 +97,71 @@ describe("GET /api/jobs/tx/:hash (#865)", () => {
     expect(mockGetTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it("maps a FAILED contract error to the classifySimError message", async () => {
+  it("maps a FAILED contract error to the escrow error message", async () => {
     mockGetTransaction.mockResolvedValue({
       status: "FAILED", ledger: 99, createdAt: 1700000001,
       resultXdr: resultXdr("txFailed"),
-      diagnosticEventsXdr: [contractErrorEvent(3)],
+      diagnosticEventsXdr: [diagnosticEvent(contractErrorVal(3))],
     });
     const res = await request(buildApp()).get(`/api/jobs/tx/${HASH}`).expect(200);
     expect(res.body.data).toEqual({
       status: "FAILED", ledger: 99, createdAt: 1700000001, resultCode: "txFailed",
-      error: "Contract execution reverted (error code 3)",
+      error: "Escrow is already funded",
     });
+  });
+});
+
+describe("FAILED contract error extraction (#1088)", () => {
+  afterEach(() => {
+    delete process.env.FACTORY_CONTRACT_ID;
+  });
+
+  it("finds the error in the event topics", async () => {
+    const event = diagnosticEvent(xdr.ScVal.scvString("escalating error"), {
+      topics: [xdr.ScVal.scvSymbol("error"), contractErrorVal(13)],
+    });
+    expect(await failedTxError([event])).toBe("Escrow is currently paused");
+  });
+
+  it("finds an error nested in vec and map values, past events without one", async () => {
+    const nested = xdr.ScVal.scvVec([
+      xdr.ScVal.scvU32(1),
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("err"), val: contractErrorVal(7) }),
+      ]),
+    ]);
+    const events = [diagnosticEvent(xdr.ScVal.scvVoid()), diagnosticEvent(nested)];
+    expect(await failedTxError(events)).toBe(
+      "Milestone or escrow status does not allow this operation",
+    );
+  });
+
+  it("uses the factory's messages for errors emitted by the configured factory", async () => {
+    process.env.FACTORY_CONTRACT_ID = StrKey.encodeContract(FACTORY_ID);
+    const event = diagnosticEvent(contractErrorVal(4), { contractId: FACTORY_ID });
+    expect(await failedTxError([event])).toBe("Token is not allowed by factory policy");
+  });
+
+  it("reports the code of an unmapped contract error", async () => {
+    expect(await failedTxError([diagnosticEvent(contractErrorVal(9999))])).toBe(
+      "Contract execution reverted (error code 9999)",
+    );
+  });
+
+  it("falls back for host errors", async () => {
+    const hostError = xdr.ScVal.scvError(
+      xdr.ScError.sceWasmVm(xdr.ScErrorCode.scecInvalidInput),
+    );
+    expect(await failedTxError([diagnosticEvent(hostError)])).toBe("Transaction failed on-chain");
+  });
+
+  it("falls back when there are no diagnostic events", async () => {
+    expect(await failedTxError()).toBe("Transaction failed on-chain");
+  });
+
+  it("stops searching beyond the depth limit", async () => {
+    let value = contractErrorVal(3);
+    for (let i = 0; i < 13; i++) value = xdr.ScVal.scvVec([value]);
+    expect(await failedTxError([diagnosticEvent(value)])).toBe("Transaction failed on-chain");
   });
 });
