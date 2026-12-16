@@ -9,15 +9,10 @@ type RateBucket = {
   resetAt: number;
 };
 
-const windowMs = config.rateLimitWindowMs;
-
-const generalMax =
-  process.env.NODE_ENV === "test" ? 0 : config.rateLimitMax;
-
-const strictMax =
-  process.env.NODE_ENV === "test" ? 0 : config.rateLimitMaxStrict;
-
 const walletLookupBuckets = new Map<string, RateBucket>();
+
+const WALLET_LOOKUP_MAX_KEYS = 10_000;
+const WALLET_LOOKUP_SWEEP_INTERVAL_MS = 60_000;
 
 const rateLimitMessage = { success: false, error: "Too many requests, please try again later" };
 
@@ -29,25 +24,60 @@ function resolveWalletLookupMax(): number {
   }
 }
 
+function resolveWalletLookupWindowMs(): number {
+  try {
+    return config.rateLimitWindowMs;
+  } catch {
+    return 60_000;
+  }
+}
+
+function sweepWalletLookupBuckets(now: number = Date.now()): void {
+  for (const [key, bucket] of walletLookupBuckets) {
+    if (now >= bucket.resetAt) {
+      walletLookupBuckets.delete(key);
+    }
+  }
+}
+
+function evictOldestWalletLookupBuckets(): void {
+  while (walletLookupBuckets.size > WALLET_LOOKUP_MAX_KEYS) {
+    const oldestKey = walletLookupBuckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    walletLookupBuckets.delete(oldestKey);
+  }
+}
+
+const walletLookupSweepTimer = setInterval(() => {
+  sweepWalletLookupBuckets();
+}, WALLET_LOOKUP_SWEEP_INTERVAL_MS);
+if (typeof walletLookupSweepTimer.unref === "function") {
+  walletLookupSweepTimer.unref();
+}
+
 export function resetByWalletRateLimitBuckets(): void {
   walletLookupBuckets.clear();
 }
 
-export const generalLimiter = rateLimit({
-  windowMs,
-  max: generalMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: rateLimitMessage,
-});
+function buildGeneralLimiter() {
+  return rateLimit({
+    windowMs: config.rateLimitWindowMs,
+    limit: () => (process.env.NODE_ENV === "test" ? 0 : config.rateLimitMax),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage,
+  });
+}
 
-export const strictLimiter = rateLimit({
-  windowMs,
-  max: strictMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: rateLimitMessage,
-});
+function buildStrictLimiter() {
+  return rateLimit({
+    windowMs: config.rateLimitWindowMs,
+    limit: () => (process.env.NODE_ENV === "test" ? 0 : config.rateLimitMaxStrict),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage,
+  });
+}
 
 /**
  * Dedicated limit for the webhook subscription mutations (#604). The shared
@@ -55,16 +85,42 @@ export const strictLimiter = rateLimit({
  * exhaust it and lock everyone else out; these two routes also mutate
  * subscriptions, so they get their own budget on top of the general one.
  */
-export const webhookLimiter = rateLimit({
-  windowMs,
-  max: () => config.webhookRateLimitMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: rateLimitMessage,
-  // Suite-wide requests come from one address, so the budget is skipped under
-  // test rather than set to zero (a zero max rejects every request).
-  skip: () => process.env.NODE_ENV === "test",
-});
+function buildWebhookLimiter() {
+  return rateLimit({
+    windowMs: config.rateLimitWindowMs,
+    max: () => config.webhookRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage,
+    // Suite-wide requests come from one address, so the budget is skipped under
+    // test rather than set to zero (a zero max rejects every request).
+    skip: () => process.env.NODE_ENV === "test",
+  });
+}
+
+let generalLimiterInstance = buildGeneralLimiter();
+let strictLimiterInstance = buildStrictLimiter();
+let webhookLimiterInstance = buildWebhookLimiter();
+
+/**
+ * Recreate the express-rate-limit instances so a changed
+ * RATE_LIMIT_WINDOW_MS (or other construction-time setting) is picked up
+ * without re-importing the module. Limits themselves are read lazily.
+ */
+export function rebuildLimiters(): void {
+  generalLimiterInstance = buildGeneralLimiter();
+  strictLimiterInstance = buildStrictLimiter();
+  webhookLimiterInstance = buildWebhookLimiter();
+}
+
+export const generalLimiter: RequestHandler = (req, res, next) =>
+  generalLimiterInstance(req, res, next);
+
+export const strictLimiter: RequestHandler = (req, res, next) =>
+  strictLimiterInstance(req, res, next);
+
+export const webhookLimiter: RequestHandler = (req, res, next) =>
+  webhookLimiterInstance(req, res, next);
 
 function setRateLimitHeaders(
   res: Response,
@@ -87,11 +143,13 @@ export function walletLookupLimiter(req: Request, res: Response, next: NextFunct
   const key = req.ip || req.socket.remoteAddress || "unknown";
   const now = Date.now();
   const walletLookupMax = resolveWalletLookupMax();
+  const windowMs = resolveWalletLookupWindowMs();
 
   let bucket = walletLookupBuckets.get(key);
   if (!bucket || now >= bucket.resetAt) {
     bucket = { count: 0, resetAt: now + windowMs };
     walletLookupBuckets.set(key, bucket);
+    evictOldestWalletLookupBuckets();
   }
 
   bucket.count += 1;

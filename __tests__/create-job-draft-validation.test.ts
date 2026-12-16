@@ -88,11 +88,29 @@ describe("createJobDraftValidation middleware – reusable Zod handler", () => {
     expect(res.body.details).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          field: "milestones",
+          field: "milestones.0.amount",
           message: expect.stringMatching(/amount/i),
         }),
       ]),
     );
+  });
+
+  it("reports the full dotted path for a nested milestone error", async () => {
+    const res = await request(buildApp())
+      .post("/create-job-draft")
+      .send({
+        ...VALID_BODY,
+        milestones: [
+          { amount: "10000000" },
+          { amount: "10000000" },
+          { amount: 0 },
+        ],
+      })
+      .expect(400);
+
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe("ValidationError");
+    expect(res.body.details[0].field).toBe("milestones.2.amount");
   });
 
   it("rejects an invalid token contract address in the modern variant", async () => {

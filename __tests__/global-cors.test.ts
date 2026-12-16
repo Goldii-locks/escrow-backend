@@ -3,6 +3,7 @@ import { join } from "path";
 import request from "supertest";
 import express from "express";
 import { globalCors } from "../src/middleware/global-cors.js";
+import { getAllowedOrigins } from "../src/middleware/job-contract-security.js";
 import webhookRoutes from "../src/routes/webhooks.js";
 
 const ALLOWED = "https://milestonepay.app";
@@ -128,5 +129,45 @@ describe("global CORS exposed headers (#936)", () => {
       ]);
     }
     for (const s of sets) expect(s).toEqual(sets[0]);
+  });
+});
+
+describe("global CORS origin normalisation (#1052)", () => {
+  const original = process.env.ALLOWED_ORIGINS;
+  const ORIGIN = "https://app.milesto.io";
+
+  afterAll(() => {
+    if (original === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = original;
+  });
+
+  it.each([
+    ["trailing slash", "https://app.milesto.io/"],
+    ["mixed case host", "https://App.Milesto.io"],
+    ["bare origin", "https://app.milesto.io"],
+  ])("allows %s entry to match Origin: %s", async (_label, entry) => {
+    process.env.ALLOWED_ORIGINS = entry;
+
+    const res = await request(buildApp())
+      .post("/api/webhooks/subscribe")
+      .set("Origin", ORIGIN)
+      .send({});
+    expect(res.headers["access-control-allow-origin"]).toBe(ORIGIN);
+
+    const preflight = await request(buildApp())
+      .options("/api/webhooks/subscribe")
+      .set("Origin", ORIGIN)
+      .set("Access-Control-Request-Method", "POST");
+    expect(preflight.headers["access-control-allow-origin"]).toBe(ORIGIN);
+  });
+
+  it("throws an error naming ALLOWED_ORIGINS when an entry does not parse", () => {
+    process.env.ALLOWED_ORIGINS = "not a url";
+    expect(() => getAllowedOrigins()).toThrow(/ALLOWED_ORIGINS/);
+  });
+
+  it("throws an error naming ALLOWED_ORIGINS when an entry has a non-root path", () => {
+    process.env.ALLOWED_ORIGINS = "https://app.milesto.io/some/path";
+    expect(() => getAllowedOrigins()).toThrow(/ALLOWED_ORIGINS/);
   });
 });

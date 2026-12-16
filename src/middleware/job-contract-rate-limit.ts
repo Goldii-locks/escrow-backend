@@ -8,7 +8,10 @@ export interface RouteLimiterOptions {
   envPrefix: string;
   defaultMax: number;
   defaultWindowMs: number;
+  maxKeys?: number;
 }
+
+const DEFAULT_MAX_KEYS = 10_000;
 
 export type RouteLimiterMiddleware = ((req: Request, res: Response, next: NextFunction) => void) & {
   middleware: RouteLimiterMiddleware;
@@ -19,6 +22,7 @@ export type RouteLimiterMiddleware = ((req: Request, res: Response, next: NextFu
 
 export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMiddleware {
   const { envPrefix, defaultMax, defaultWindowMs } = options;
+  const maxKeys = options.maxKeys ?? DEFAULT_MAX_KEYS;
   registerRouteRateLimitEnv(envPrefix, defaultMax, defaultWindowMs);
   const buckets = new Map<string, RateBucket>();
   let sweepTimer: NodeJS.Timeout | null = null;
@@ -30,6 +34,14 @@ export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMidd
     if (buckets.size === 0 && sweepTimer) {
       clearInterval(sweepTimer);
       sweepTimer = null;
+    }
+  }
+
+  function evictOldest(): void {
+    while (buckets.size > maxKeys) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
     }
   }
 
@@ -55,6 +67,7 @@ export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMidd
     if (!bucket || now >= bucket.resetAt) {
       bucket = { count: 0, resetAt: now + windowMs };
       buckets.set(key, bucket);
+      if (buckets.size > maxKeys) evictOldest();
     }
 
     bucket.count += 1;

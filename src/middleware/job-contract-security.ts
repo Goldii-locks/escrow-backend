@@ -2,15 +2,52 @@ import type { NextFunction, Request, Response } from "express";
 
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:3000"];
 
-export function getAllowedOrigins(): string[] {
+function parseAllowedOriginEntries(): string[] {
   const configured = process.env.ALLOWED_ORIGINS?.trim();
   if (!configured) {
-    return DEFAULT_ALLOWED_ORIGINS;
+    return [];
   }
   return configured
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+}
+
+export function getAllowedOrigins(): string[] {
+  const entries = parseAllowedOriginEntries();
+  if (entries.length === 0) {
+    return DEFAULT_ALLOWED_ORIGINS;
+  }
+  return entries.map((entry) => {
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch {
+      throw new Error(
+        `Invalid ALLOWED_ORIGINS entry "${entry}": must be a valid URL origin`
+      );
+    }
+    return url.origin;
+  });
+}
+
+export function validateAllowedOrigins(): void {
+  const entries = parseAllowedOriginEntries();
+  for (const entry of entries) {
+    let url: URL;
+    try {
+      url = new URL(entry);
+    } catch {
+      throw new Error(
+        `Invalid ALLOWED_ORIGINS entry "${entry}": must be a valid URL origin`
+      );
+    }
+    if (url.pathname !== "/") {
+      throw new Error(
+        `Invalid ALLOWED_ORIGINS entry "${entry}": must not include a path`
+      );
+    }
+  }
 }
 
 /** Security headers applied to GET /api/jobs/:contractId responses. */

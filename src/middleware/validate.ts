@@ -12,6 +12,18 @@ export type ValidationErrorDetail = {
   message: string;
 };
 
+function toValidationDetails(
+  issues: ZodError["issues"],
+): ValidationErrorDetail[] {
+  return issues.map((err) => ({
+    field:
+      Array.isArray(err.path) && err.path.length > 0
+        ? err.path.map(String).join(".")
+        : "unknown",
+    message: err.message,
+  }));
+}
+
 /**
  * Called when validation fails, before the 400 is sent. Receives the Zod
  * error so handlers can log issue paths instead of the rejected payload
@@ -31,16 +43,7 @@ export function validate(
       onReject?.(req, zodError);
 
       // Build details array from all Zod errors
-      const details: ValidationErrorDetail[] = zodError.issues.map((err) => {
-        // Use the first path element as the field name (e.g., "contractId", "index")
-        const field = Array.isArray(err.path) && err.path.length > 0
-          ? String(err.path[0])
-          : "unknown";
-        return {
-          field,
-          message: err.message,
-        };
-      });
+      const details = toValidationDetails(zodError.issues);
 
       // Send ValidationError response with details array
       res.status(400).json({
@@ -85,13 +88,7 @@ export function validateWithFields(
 
       // Same body as validate(), plus a `fields` map keyed by dotted path for
       // clients that bind errors straight onto form inputs.
-      const details: ValidationErrorDetail[] = errors.map((err) => ({
-        field:
-          Array.isArray(err.path) && err.path.length > 0
-            ? String(err.path[0])
-            : "unknown",
-        message: err.message,
-      }));
+      const details = toValidationDetails(errors);
 
       res.status(400).json({
         success: false,
