@@ -25,6 +25,12 @@ export interface OpsAlert {
   severity: OpsAlertSeverity;
   title: string;
   details?: Record<string, unknown> | string;
+  /**
+   * Optional dedup key. Defaults to `title`. Callers that emit a fixed title
+   * with distinguishing data in `details` (e.g. a subscription id or ledger
+   * range) should pass a key here so distinct incidents are not collapsed.
+   */
+  dedupKey?: string;
 }
 
 /** Injected by tests; receives the resolved URL and the alert. */
@@ -33,8 +39,29 @@ export type OpsAlertTransport = (url: string, alert: OpsAlert) => void | Promise
 /** Hard upper bound on a single alert delivery attempt. */
 export const OPS_ALERT_TIMEOUT_MS = 5000;
 
+/** Upper bound on the dedup map so it cannot grow without bound. */
+export const OPS_ALERT_DEDUP_MAX_ENTRIES = 500;
+
 let transportOverride: OpsAlertTransport | null = null;
 const lastSentAtByTitle = new Map<string, number>();
+
+/**
+ * Drop entries older than the dedup window and, if still over the cap, evict
+ * the oldest entries. Map iteration order is insertion order, so the first
+ * entries are the oldest.
+ */
+function pruneDedupMap(now: number, minIntervalMs: number): void {
+  for (const [key, sentAt] of lastSentAtByTitle) {
+    if (now - sentAt >= minIntervalMs) {
+      lastSentAtByTitle.delete(key);
+    }
+  }
+  while (lastSentAtByTitle.size > OPS_ALERT_DEDUP_MAX_ENTRIES) {
+    const oldest = lastSentAtByTitle.keys().next();
+    if (oldest.done) break;
+    lastSentAtByTitle.delete(oldest.value);
+  }
+}
 
 /** Test hook: inject a transport, or `null` to restore the real fetch transport. */
 export function setOpsAlertTransport(transport: OpsAlertTransport | null): void {
@@ -120,15 +147,22 @@ export function sendOpsAlert(alert: OpsAlert): void {
 
     const now = Date.now();
     const minIntervalMs = config.opsAlertMinIntervalS * 1000;
-    const lastSentAt = lastSentAtByTitle.get(alert.title);
+    pruneDedupMap(now, minIntervalMs);
+
+    const dedupKey = alert.dedupKey ?? alert.title;
+    const lastSentAt = lastSentAtByTitle.get(dedupKey);
     if (lastSentAt !== undefined && now - lastSentAt < minIntervalMs) {
       logger.debug("Ops alert suppressed by dedup window", {
         title: alert.title,
+        dedupKey,
         severity: alert.severity,
       });
       return;
     }
-    lastSentAtByTitle.set(alert.title, now);
+    // Re-insert so the entry moves to the end (most recent) for eviction order.
+    lastSentAtByTitle.delete(dedupKey);
+    lastSentAtByTitle.set(dedupKey, now);
+    pruneDedupMap(now, minIntervalMs);
 
     const transport = transportOverride ?? deliverOpsAlert;
     void Promise.resolve(transport(url, alert)).catch((err) => {
