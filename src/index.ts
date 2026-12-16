@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import type { Express } from "express";
 import type { Server } from "http";
 import { createApp, assertProductionEnv } from "./app.js";
-import { validateConfigAtStartup } from "./config.js";
+import { config, validateConfigAtStartup } from "./config.js";
 import { runMigrations } from "./indexer/db.js";
 import { startPoller } from "./indexer/poller.js";
 import { startReconciliationJob } from "./indexer/reconciliation.js";
@@ -46,7 +46,6 @@ initErrorReporting();
 
 // Initialize Express backend for Milesto Escrow Platform (pure, no side effects).
 const app = createApp();
-const PORT = process.env.PORT || 3001;
 
 export interface StartupDeps {
   /** Override the app instance (tests inject a fresh Express app). */
@@ -69,7 +68,7 @@ export interface StartupDeps {
  */
 export async function main(deps: StartupDeps = {}): Promise<void> {
   const targetApp = deps.createApp ? deps.createApp() : app;
-  const port = deps.port ?? PORT;
+  const port = deps.port ?? config.port;
 
   (deps.runMigrations ?? runMigrations)();
   (deps.markIndexerStarted ?? markIndexerStarted)();
@@ -92,12 +91,24 @@ export async function main(deps: StartupDeps = {}): Promise<void> {
     return;
   }
 
-  (deps.startPoller ?? startPoller)();
-  (deps.startReconciliationJob ?? startReconciliationJob)();
-
   const listen = deps.listen ?? ((a: Express, p: string | number, cb?: () => void) => a.listen(p, cb));
+
+  // #1071: bind the port first; start the poll loop and reconciler only once
+  // the server is actually listening. An EADDRINUSE error at bind time exits
+  // cleanly without spinning up any background work.
   const server = listen(targetApp, port, () => {
     logger.info("Escrow backend started", { port });
+    (deps.startPoller ?? startPoller)();
+    (deps.startReconciliationJob ?? startReconciliationJob)();
+  });
+
+  server.once("error", (err: NodeJS.ErrnoException) => {
+    logger.error("HTTP server failed to start", {
+      error: err.message,
+      code: err.code,
+      port,
+    });
+    (deps.exit ?? process.exit)(1);
   });
 
   // #623: drain in-flight work (poller, HTTP, SQLite) on SIGTERM/SIGINT

@@ -20,6 +20,7 @@ jest.unstable_mockModule("@stellar/stellar-sdk/rpc", () => ({
 
 jest.unstable_mockModule("@stellar/stellar-sdk", () => ({
   scValToNative: (value: unknown) => value,
+  StrKey: jest.requireActual<typeof import("@stellar/stellar-sdk")>("@stellar/stellar-sdk").StrKey,
 }));
 
 const {
@@ -32,7 +33,7 @@ const {
 } = await import("../src/indexer/poller.js");
 const { setDb, runMigrations } = await import("../src/indexer/db.js");
 
-const ENV_CONTRACT = "CENVFALLBACKCONTRACT";
+const ENV_CONTRACT = "CBBUKTSWIZAUYTCCIFBUWAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABB4M";
 let testDb: Database.Database;
 
 async function flushPromises(): Promise<void> {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { StrKey } from "@stellar/stellar-sdk";
 
 // ---------------------------------------------------------------------------
 // Centralized numeric environment-variable parsing (#624)
@@ -20,7 +21,7 @@ import { z } from "zod";
 
 const intSchema = z.coerce.number().int();
 
-export function readIntEnv(name: string, fallback: number, min = 0): number {
+export function readIntEnv(name: string, fallback: number, min = 0, max = Infinity): number {
   const raw = process.env[name];
   if (raw === undefined || raw === "") return fallback;
   const parsed = intSchema.safeParse(raw);
@@ -37,14 +38,20 @@ export function readIntEnv(name: string, fallback: number, min = 0): number {
         `must be >= ${min} (default ${fallback})`,
     );
   }
+  if (value > max) {
+    throw new Error(
+      `Invalid numeric environment variable ${name}=${JSON.stringify(raw)}: ` +
+        `must be <= ${max} (default ${fallback})`,
+    );
+  }
   return value;
 }
 
 /** First set (non-empty) variable wins; validation errors name that variable. */
-function readFirstIntEnv(names: string[], fallback: number, min = 0): number {
+function readFirstIntEnv(names: string[], fallback: number, min = 0, max = Infinity): number {
   for (const name of names) {
     const raw = process.env[name];
-    if (raw !== undefined && raw !== "") return readIntEnv(name, fallback, min);
+    if (raw !== undefined && raw !== "") return readIntEnv(name, fallback, min, max);
   }
   return fallback;
 }
@@ -79,7 +86,16 @@ function parseByteSize(raw: string): number | null {
 
 export const config = {
   get contractId(): string {
-    return (process.env.CONTRACT_ID || "").trim();
+    const value = (process.env.CONTRACT_ID || "").trim();
+    if (value !== "" && !StrKey.isValidContract(value)) {
+      throw new Error(`Invalid environment variable CONTRACT_ID: not a valid Stellar contract ID`);
+    }
+    return value;
+  },
+
+  // HTTP server port (#1065)
+  get port(): number {
+    return readIntEnv("PORT", 3001, 1, 65535);
   },
 
   get jsonBodyLimit(): string {

@@ -126,10 +126,12 @@ describe("CONTRACT_ID live config (#1006)", () => {
   });
 
   it("uses a value set after module import in /health", async () => {
-    process.env.CONTRACT_ID = "  C-LIVE-AFTER-IMPORT  ";
+    // A real 56-char C... strkey so StrKey.isValidContract passes (#1067).
+    const validId = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
+    process.env.CONTRACT_ID = `  ${validId}  `;
 
-    expect(config.contractId).toBe("C-LIVE-AFTER-IMPORT");
+    expect(config.contractId).toBe(validId);
     const res = await request(createApp()).get("/health");
-    expect(res.body.contract).toBe("C-LIVE-AFTER-IMPORT");
+    expect(res.body.contract).toBe(validId);
   });
 });

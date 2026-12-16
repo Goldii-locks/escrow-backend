@@ -20,6 +20,7 @@ jest.unstable_mockModule("@stellar/stellar-sdk/rpc", () => ({
 
 jest.unstable_mockModule("@stellar/stellar-sdk", () => ({
   scValToNative: (value: unknown) => value,
+  StrKey: jest.requireActual<typeof import("@stellar/stellar-sdk")>("@stellar/stellar-sdk").StrKey,
 }));
 
 const { pollEvents, startPoller, stopPoller, getCurrentPollIntervalMs, resetFailureState } =
@@ -35,7 +36,7 @@ const {
 const { markIndexerStarted, getIndexerUptimeSeconds } = await import("../src/indexer/status.js");
 const { default: logger } = await import("../src/utils/logger.js");
 
-const ENV_CONTRACT = "CENVFALLBACKCONTRACT";
+const ENV_CONTRACT = "CBBUKTSWIZAUYTCCIFBUWAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABB4M";
 const ORIGINAL_CONTRACT_ID = process.env.CONTRACT_ID;
 
 let testDb: Database.Database;

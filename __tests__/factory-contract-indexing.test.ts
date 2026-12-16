@@ -14,6 +14,7 @@ jest.unstable_mockModule("@stellar/stellar-sdk/rpc", () => ({
 
 jest.unstable_mockModule("@stellar/stellar-sdk", () => ({
   scValToNative: (value: unknown) => value,
+  StrKey: jest.requireActual<typeof import("@stellar/stellar-sdk")>("@stellar/stellar-sdk").StrKey,
 }));
 
 jest.unstable_mockModule("../src/indexer/webhook-delivery.js", () => ({
@@ -33,9 +34,9 @@ const {
 
 let testDb: Database.Database;
 
-const FACTORY_ID = "CFACTORY00000000000000000000000000000000000000000000000001";
-const CHILD_CONTRACT_1 = "CCHILD000000000000000000000000000000000000000000000000001";
-const CHILD_CONTRACT_2 = "CCHILD000000000000000000000000000000000000000000000000002";
+const FACTORY_ID = "CBDECQ2UJ5JFSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABWLZ";
+const CHILD_CONTRACT_1 = "CBBUQSKMIQYDAMIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQX3";
+const CHILD_CONTRACT_2 = "CBBUQSKMIQYDAMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABHRV";
 const CLIENT_WALLET = "GAODBHVR63Z56MVQRBEJSYM2H5423LJ4WAPUUBOFG4JYY72S6ROKVZRX";
 
 beforeAll(() => {
@@ -241,7 +242,7 @@ describe("Factory contract indexing and child contract registration (#660)", () 
   });
 
   it("keeps indexing the legacy CONTRACT_ID when FACTORY_CONTRACT_ID is set too", async () => {
-    const LEGACY_ID = "CLEGACY0000000000000000000000000000000000000000000000001";
+    const LEGACY_ID = "CBGEKR2BINMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABO5G";
     process.env.CONTRACT_ID = LEGACY_ID;
     process.env.FACTORY_CONTRACT_ID = FACTORY_ID;
     mockGetLatestLedger.mockResolvedValue({ sequence: 100 });

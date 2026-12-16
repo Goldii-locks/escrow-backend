@@ -26,7 +26,7 @@ describe("stopPoller drains the in-flight cycle (#870)", () => {
     testDb = new Database(":memory:");
     setDb(testDb);
     runMigrations();
-    process.env.CONTRACT_ID = "CSTOPDRAINCONTRACT";
+    process.env.CONTRACT_ID = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
   });
 
   it("closes the DB only after a poll whose RPC resolves after stopPoller()", async () => {
