@@ -999,6 +999,7 @@ export async function deliverWebhooks(
             sendOpsAlert({
               severity: "warning",
               title: "Webhook subscription auto-disabled",
+              dedupKey: `webhook-auto-disabled:${sub.id}`,
               details: {
                 subscriptionId: sub.id,
                 contractId: sub.contract_id,

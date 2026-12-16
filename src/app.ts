@@ -19,6 +19,7 @@ import { globalErrorHandler } from "./middleware/error-handler.js";
 import { resolveTrustProxy } from "./utils/trust-proxy.js";
 import { config } from "./config.js";
 import { sendError } from "./utils/api-response.js";
+import { hasConfiguredApiKeys } from "./utils/api-keys.js";
 
 // Fail fast in production rather than booting into a silently insecure or
 // misdirected state. Without this the server starts happily and passes
@@ -48,9 +49,15 @@ export function assertProductionEnv(
   if (env.NODE_ENV !== "production") {
     return;
   }
-  const missing = REQUIRED_PRODUCTION_ENV.filter(
-    ({ alternatives }) => !alternatives.some((key) => env[key]),
-  ).map(({ name }) => name);
+  const missing = REQUIRED_PRODUCTION_ENV.filter(({ name, alternatives }) => {
+    if (name === "API_KEYS") {
+      return !hasConfiguredApiKeys(env, "API_KEYS", "API_KEY");
+    }
+    if (name === "ADMIN_API_KEYS") {
+      return !hasConfiguredApiKeys(env, "ADMIN_API_KEYS", "ADMIN_API_KEY");
+    }
+    return !alternatives.some((key) => env[key]);
+  }).map(({ name }) => name);
   if (missing.length > 0) {
     throw new Error(
       `Missing required production environment variables: ${missing.join(", ")}`,

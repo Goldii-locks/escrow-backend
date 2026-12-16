@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { logger } from "./logger";
 
 // ---------------------------------------------------------------------------
 // Optional error reporting (#895)
@@ -117,6 +118,7 @@ export function initErrorReporting(
     transport = transportOverride ?? createHttpTransport(dsn);
   } catch {
     transport = null;
+    logger.warn("SENTRY_DSN is set but invalid – error reporting disabled");
   }
 }
 

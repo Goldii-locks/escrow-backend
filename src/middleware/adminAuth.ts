@@ -1,18 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
-import { configuredApiKeys, matchingApiKeyIndex } from "../utils/api-keys.js";
+import { configuredApiKeys, getProvidedApiKey, matchingApiKeyIndex } from "../utils/api-keys.js";
 import logger from "../utils/logger.js";
-
-function getProvidedApiKey(req: Request): string | undefined {
-  const headerKey = req.header("x-api-key");
-  if (headerKey) return headerKey;
-
-  const auth = req.header("authorization");
-  if (auth?.startsWith("Bearer ")) {
-    return auth.slice("Bearer ".length);
-  }
-
-  return undefined;
-}
 
 export type AdminRequest = Request & {
   adminKeyIndex?: number;
