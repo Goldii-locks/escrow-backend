@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { getDb, getLastIndexedLedger, getShippedMigrationVersions, eventDedupeId } from "./db.js";
+import { affectsPlatformStats, refreshPlatformStats } from "./platform-stats.js";
 import {
   validateLedgerRange,
   resolveHistoricalLedgerRange,
@@ -1491,6 +1492,7 @@ export async function importFailoverRecoveryHistoricalRange(
       VALUES (?, ?, ?, ?, ?, ?)
     `);
 
+    const statsContracts = new Set<string>();
     for (const ev of collected) {
       const result = insertStmt.run(
         ev.contractId,
@@ -1502,10 +1504,12 @@ export async function importFailoverRecoveryHistoricalRange(
       );
       if (result.changes > 0) {
         insertedCount += 1;
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       } else {
         duplicateCount += 1;
       }
     }
+    refreshPlatformStats(db, statsContracts);
 
     if (options.advanceLivePointer) {
       db.prepare(

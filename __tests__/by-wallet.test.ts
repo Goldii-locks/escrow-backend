@@ -4,6 +4,7 @@ import express from "express";
 import { autoAuth } from "./helpers/api-key-helper.js";
 
 import { resetByWalletRateLimitBuckets } from "../src/middleware/rateLimiter.js";
+import { globalErrorHandler } from "../src/middleware/error-handler.js";
 import {
   initSchema,
   insertEvent,
@@ -665,6 +666,7 @@ describe("GET /api/jobs/by-wallet/:address – status codes", () => {
     app.use(express.json());
     app.use(autoAuth);
     app.use("/api/jobs", router);
+    app.use(globalErrorHandler);
   });
 
   afterEach(() => {

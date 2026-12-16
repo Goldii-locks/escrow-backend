@@ -15,6 +15,7 @@ const { default: clientErrorRoutes, resetClientErrorRateLimitBuckets } = await i
   "../src/routes/client-errors.js"
 );
 const { globalCors } = await import("../src/middleware/global-cors.js");
+const { createApp } = await import("../src/app.js");
 
 function buildApp() {
   const app = express();
@@ -80,18 +81,69 @@ describe("POST /api/client-errors (#917)", () => {
     );
   });
 
-  it("rejects an oversized body with HTTP 400", async () => {
-    const app = buildApp();
-    const oversizedPayload = {
-      source: "render",
-      message: "x".repeat(5000), // > 4 kB
-    };
+  it("rejects a 5 KB body with HTTP 413", async () => {
+    const body = JSON.stringify({ source: "render", message: "x".repeat(5 * 1024) });
 
-    const res = await request(app)
+    const res = await request(buildApp())
       .post("/api/client-errors")
       .set("Content-Type", "application/json")
-      .send(JSON.stringify(oversizedPayload))
+      .send(body)
+      .expect(413);
+
+    expect(res.body).toEqual({ success: false, error: "Payload too large" });
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["/api/client-errors", "/api/v1/client-errors"])(
+    "applies its own 4 KB limit at %s in the full app",
+    async (path) => {
+      // Well under the app-wide JSON limit, so only the route's parser rejects it.
+      const res = await request(createApp())
+        .post(path)
+        .set("Content-Type", "application/json")
+        .send(JSON.stringify({ source: "render", message: "x".repeat(5 * 1024) }))
+        .expect(413);
+
+      expect(res.body).toEqual({ success: false, error: "Payload too large" });
+    },
+  );
+
+  it.each(["text/plain", "application/x-www-form-urlencoded", "application/xml"])(
+    "rejects content type %s with HTTP 415",
+    async (contentType) => {
+      const res = await request(buildApp())
+        .post("/api/client-errors")
+        .set("Content-Type", contentType)
+        .send(JSON.stringify({ source: "api", message: "Failure" }))
+        .expect(415);
+
+      expect(res.body).toEqual({ success: false, error: "Unsupported media type" });
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forwards the parser's own 415 for an unsupported charset", async () => {
+    const res = await request(buildApp())
+      .post("/api/client-errors")
+      .set("Content-Type", "application/json; charset=koi8-r")
+      .send(JSON.stringify({ source: "api", message: "Failure" }))
+      .expect(415);
+
+    expect(res.body).toEqual({ success: false, error: "Unsupported media type" });
+  });
+
+  it("rejects malformed JSON with HTTP 400 and a fixed message", async () => {
+    const res = await request(buildApp())
+      .post("/api/client-errors")
+      .set("Content-Type", "application/json")
+      .send('{"source":"api",')
       .expect(400);
+
+    expect(res.body).toEqual({ success: false, error: "Invalid request body" });
+  });
+
+  it("rejects a request without a body with HTTP 400", async () => {
+    const res = await request(buildApp()).post("/api/client-errors").expect(400);
 
     expect(res.body.success).toBe(false);
   });

@@ -1596,7 +1596,11 @@ paths:
         '204':
           description: Client error report accepted
         '400':
-          description: Invalid error report or payload exceeds 4 kB limit
+          description: Malformed JSON or invalid error report
+        '413':
+          description: Payload exceeds the 4 kB limit
+        '415':
+          description: Content type is not application/json
         '429':
           description: Rate limit exceeded
 
