@@ -116,13 +116,24 @@ components:
           example: Request validation failed
         fields:
           type: array
+          description: >
+            One entry per failing field. `field` is the full dotted path to the
+            offending value (e.g. `milestones.2.amount` for a nested array item);
+            top-level fields keep their plain names (e.g. `contractId`).
           items:
             type: object
             properties:
               field:
                 type: string
+                example: milestones.2.amount
               message:
                 type: string
+                example: Too small: expected number to be >=1
+          example:
+            - field: milestones.2.amount
+              message: Too small: expected number to be >=1
+            - field: contractId
+              message: Invalid contractId provided
 
     JobMilestone:
       type: object
@@ -392,11 +403,20 @@ paths:
         '201':
           description: Draft created successfully
         '400':
-          description: Validation error
+          description: >
+            Validation error. Nested field failures are reported with their full
+            dotted path, e.g. `milestones.2.amount`; top-level fields keep their
+            plain names.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ValidationError'
+              example:
+                success: false
+                error: Request validation failed
+                fields:
+                  - field: milestones.2.amount
+                    message: Too small: expected number to be >=1
         '429':
           description: Rate limit exceeded (CREATE_JOB_DRAFT_RATE_MAX)
 

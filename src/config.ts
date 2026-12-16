@@ -12,6 +12,11 @@ import { z } from "zod";
 // values via process.env without re-importing modules. Invalid values throw
 // with the variable named; validateConfigAtStartup() touches every setting so
 // a bad value fails fast at boot instead of at first use.
+//
+// Note (#1049): express-rate-limit's `windowMs` is read once at limiter
+// construction, so a changed RATE_LIMIT_WINDOW_MS is only picked up after
+// calling rebuildLimiters() (exported from src/middleware/rateLimiter.ts).
+// The rate-limit max values are read lazily per request and need no rebuild.
 
 const intSchema = z.coerce.number().int();
 

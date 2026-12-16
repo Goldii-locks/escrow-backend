@@ -14,6 +14,7 @@ import { generalLimiter } from "./middleware/rateLimiter.js";
 import { legacyApiDeprecation } from "./middleware/api-version.js";
 import { readinessHandler } from "./readiness.js";
 import { globalCors } from "./middleware/global-cors.js";
+import { validateAllowedOrigins } from "./middleware/job-contract-security.js";
 import { requestIdMiddleware, requestLogger } from "./middleware/request-id.js";
 import { globalErrorHandler } from "./middleware/error-handler.js";
 import { resolveTrustProxy } from "./utils/trust-proxy.js";
@@ -59,6 +60,17 @@ export function assertProductionEnv(
 }
 
 /**
+ * #1052: validate ALLOWED_ORIGINS entries at startup so a malformed entry
+ * (e.g. "not a url") or one carrying a non-root path fails boot loudly
+ * instead of silently disabling CORS for that origin.
+ */
+export function assertAllowedOrigins(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  validateAllowedOrigins(env.ALLOWED_ORIGINS);
+}
+
+/**
  * Global error handler (#603): body-parser errors (malformed JSON, oversized
  * payloads) keep their 4xx status; anything else is a 500 with no detail.
  */
@@ -69,6 +81,8 @@ export { globalErrorHandler } from "./middleware/error-handler.js";
  * effects, so tests can import it freely with supertest.
  */
 export function createApp(): express.Express {
+  assertAllowedOrigins();
+
   const app = express();
 
   // #600: key req.ip (and so every rate limiter) on the real client behind nginx.

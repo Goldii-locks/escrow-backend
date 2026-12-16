@@ -33,6 +33,8 @@ export const CORS_EXPOSED_HEADERS = [
 export function globalCors(): RequestHandler {
   return cors({
     // Read per request so ALLOWED_ORIGINS changes apply without a rebuild.
+    // getAllowedOrigins() returns canonical origins (no trailing slash,
+    // lowercased host), matching the browser's Origin header (#1052).
     origin: (origin, callback) =>
       callback(null, !origin || getAllowedOrigins().includes(origin)),
     credentials: false,
