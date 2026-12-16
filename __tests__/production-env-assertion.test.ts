@@ -45,4 +45,62 @@ describe("production startup assertion (src/index.ts)", () => {
       "Missing required production environment variables: ADMIN_API_KEY",
     );
   });
+
+  describe("EMAIL_PUBLIC_BASE_URL with SMTP_URL", () => {
+    const setRequiredProductionEnv = () => {
+      process.env.NODE_ENV = "production";
+      process.env.API_KEY = "set";
+      process.env.ADMIN_API_KEY = "set";
+      process.env.ALLOWED_ORIGINS = "https://example.test";
+      process.env.CONTRACT_ID = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
+    };
+
+    it("fails startup naming EMAIL_PUBLIC_BASE_URL when SMTP_URL is set but the base URL is absent", async () => {
+      setRequiredProductionEnv();
+      process.env.SMTP_URL = "smtp://user:pass@smtp.example.test:587";
+      delete process.env.EMAIL_PUBLIC_BASE_URL;
+
+      await expect(import("../src/index.js")).rejects.toThrow(
+        /EMAIL_PUBLIC_BASE_URL/,
+      );
+    });
+
+    it("is unaffected when SMTP_URL is unset", async () => {
+      setRequiredProductionEnv();
+      delete process.env.SMTP_URL;
+      delete process.env.EMAIL_PUBLIC_BASE_URL;
+
+      // Startup must not fail on EMAIL_PUBLIC_BASE_URL; any other failure
+      // (e.g. a missing unrelated variable from a local .env) is acceptable.
+      let error: unknown;
+      try {
+        await import("../src/index.js");
+      } catch (err) {
+        error = err;
+      }
+      if (error instanceof Error) {
+        expect(error.message).not.toMatch(/EMAIL_PUBLIC_BASE_URL/);
+      }
+    });
+
+    it("rejects a non-https EMAIL_PUBLIC_BASE_URL", async () => {
+      setRequiredProductionEnv();
+      process.env.SMTP_URL = "smtp://user:pass@smtp.example.test:587";
+      process.env.EMAIL_PUBLIC_BASE_URL = "http://mail.example.test";
+
+      await expect(import("../src/index.js")).rejects.toThrow(
+        /EMAIL_PUBLIC_BASE_URL/,
+      );
+    });
+
+    it("rejects a localhost EMAIL_PUBLIC_BASE_URL", async () => {
+      setRequiredProductionEnv();
+      process.env.SMTP_URL = "smtp://user:pass@smtp.example.test:587";
+      process.env.EMAIL_PUBLIC_BASE_URL = "https://localhost:3000";
+
+      await expect(import("../src/index.js")).rejects.toThrow(
+        /EMAIL_PUBLIC_BASE_URL/,
+      );
+    });
+  });
 });

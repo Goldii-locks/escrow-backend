@@ -63,3 +63,70 @@ describe("numeric env validation (#624)", () => {
     expect(() => validateConfigAtStartup()).toThrow(/WEBHOOK_RATE_LIMIT_MAX/);
   });
 });
+
+describe("JSON_BODY_LIMIT validation (#1066)", () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("JSON_BODY_LIMIT=abc fails startup naming the variable", () => {
+    process.env.JSON_BODY_LIMIT = "abc";
+    expect(() => validateConfigAtStartup()).toThrow(/JSON_BODY_LIMIT/);
+  });
+
+  it("JSON_BODY_LIMIT=0 fails startup naming the variable", () => {
+    process.env.JSON_BODY_LIMIT = "0";
+    expect(() => validateConfigAtStartup()).toThrow(/JSON_BODY_LIMIT/);
+  });
+
+  it("JSON_BODY_LIMIT=64kb passes", () => {
+    process.env.JSON_BODY_LIMIT = "64kb";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it("JSON_BODY_LIMIT=1mb passes", () => {
+    process.env.JSON_BODY_LIMIT = "1mb";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+});
+
+describe("related numeric settings validation (#1069)", () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("defaults pass", () => {
+    delete process.env.POLL_INTERVAL_MS;
+    delete process.env.POLL_INTERVAL_MAX_MS;
+    delete process.env.INDEXER_RPC_INITIAL_BACKOFF_MS;
+    delete process.env.INDEXER_RPC_MAX_BACKOFF_MS;
+    delete process.env.READY_MAX_POLL_AGE_MS;
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it("POLL_INTERVAL_MS above POLL_INTERVAL_MAX_MS fails naming both", () => {
+    process.env.POLL_INTERVAL_MS = "300000";
+    process.env.POLL_INTERVAL_MAX_MS = "120000";
+    expect(() => validateConfigAtStartup()).toThrow(/POLL_INTERVAL_MS.*POLL_INTERVAL_MAX_MS|POLL_INTERVAL_MAX_MS.*POLL_INTERVAL_MS/);
+  });
+
+  it("INDEXER_RPC_INITIAL_BACKOFF_MS above INDEXER_RPC_MAX_BACKOFF_MS fails naming both", () => {
+    process.env.INDEXER_RPC_INITIAL_BACKOFF_MS = "60000";
+    process.env.INDEXER_RPC_MAX_BACKOFF_MS = "1000";
+    expect(() => validateConfigAtStartup()).toThrow(
+      /INDEXER_RPC_INITIAL_BACKOFF_MS.*INDEXER_RPC_MAX_BACKOFF_MS|INDEXER_RPC_MAX_BACKOFF_MS.*INDEXER_RPC_INITIAL_BACKOFF_MS/,
+    );
+  });
+
+  it("READY_MAX_POLL_AGE_MS not larger than POLL_INTERVAL_MS fails naming both", () => {
+    process.env.POLL_INTERVAL_MS = "15000";
+    process.env.READY_MAX_POLL_AGE_MS = "15000";
+    expect(() => validateConfigAtStartup()).toThrow(
+      /READY_MAX_POLL_AGE_MS.*POLL_INTERVAL_MS|POLL_INTERVAL_MS.*READY_MAX_POLL_AGE_MS/,
+    );
+  });
+});

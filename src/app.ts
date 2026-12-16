@@ -46,6 +46,11 @@ export function assertProductionEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   if (env.NODE_ENV !== "production") {
+    // #1068: warn outside production when outgoing mail would link to localhost.
+    const warning = emailPublicBaseUrlProblem(env);
+    if (warning) {
+      console.warn(`[config] ${warning}`);
+    }
     return;
   }
   const missing = REQUIRED_PRODUCTION_ENV.filter(
@@ -56,6 +61,40 @@ export function assertProductionEnv(
       `Missing required production environment variables: ${missing.join(", ")}`,
     );
   }
+  // #1068: with SMTP configured, confirmation and unsubscribe links must not
+  // point at localhost.
+  const emailProblem = emailPublicBaseUrlProblem(env);
+  if (emailProblem) {
+    throw new Error(emailProblem);
+  }
+}
+
+/**
+ * #1068: returns a description of why EMAIL_PUBLIC_BASE_URL is unusable for
+ * outgoing mail when SMTP_URL is set, or null when it is fine (or SMTP is off).
+ */
+function emailPublicBaseUrlProblem(env: NodeJS.ProcessEnv): string | null {
+  if (!env.SMTP_URL) {
+    return null;
+  }
+  const raw = env.EMAIL_PUBLIC_BASE_URL;
+  if (!raw) {
+    return "EMAIL_PUBLIC_BASE_URL must be set when SMTP_URL is configured";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return `EMAIL_PUBLIC_BASE_URL must be a valid URL (got "${raw}")`;
+  }
+  if (parsed.protocol !== "https:") {
+    return `EMAIL_PUBLIC_BASE_URL must use https: (got "${raw}")`;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".localhost")) {
+    return `EMAIL_PUBLIC_BASE_URL must not point at localhost (got "${raw}")`;
+  }
+  return null;
 }
 
 /**

@@ -1,3 +1,4 @@
+import bytes from "bytes";
 import { z } from "zod";
 
 // ---------------------------------------------------------------------------
@@ -56,7 +57,25 @@ export const config = {
   },
 
   get jsonBodyLimit(): string {
-    return (process.env.JSON_BODY_LIMIT || "64kb").trim() || "64kb";
+    const raw = (process.env.JSON_BODY_LIMIT || "64kb").trim() || "64kb";
+    const parsed = bytes.parse(raw);
+    if (parsed === null || !Number.isFinite(parsed) || parsed <= 0) {
+      throw new Error(
+        `Invalid environment variable JSON_BODY_LIMIT=${JSON.stringify(raw)}: ` +
+          `expected a positive byte size (e.g. "64kb", "1mb")`,
+      );
+    }
+    const allowLarge =
+      (process.env.JSON_BODY_LIMIT_ALLOW_LARGE || "").trim().toLowerCase() ===
+      "true";
+    const maxBytes = 1024 * 1024;
+    if (!allowLarge && parsed > maxBytes) {
+      throw new Error(
+        `Invalid environment variable JSON_BODY_LIMIT=${JSON.stringify(raw)}: ` +
+          `must be <= 1mb unless JSON_BODY_LIMIT_ALLOW_LARGE=true`,
+      );
+    }
+    return raw;
   },
 
   // RPC / Stellar
@@ -301,5 +320,28 @@ export function validateConfigAtStartup(): void {
   for (const [prefix, { defaultMax, defaultWindowMs }] of routeRateLimitEnvs) {
     readIntEnv(`${prefix}_MAX`, defaultMax, 1);
     readIntEnv(`${prefix}_WINDOW_MS`, defaultWindowMs, 1);
+  }
+  validateRelationships();
+}
+
+/** Throw at startup when related numeric settings violate their ordering. */
+export function validateRelationships(): void {
+  if (config.pollIntervalMs > config.pollIntervalMaxMs) {
+    throw new Error(
+      `Invalid configuration: POLL_INTERVAL_MS (${config.pollIntervalMs}) ` +
+        `must not exceed POLL_INTERVAL_MAX_MS (${config.pollIntervalMaxMs})`,
+    );
+  }
+  if (config.indexerRpcInitialBackoffMs > config.indexerRpcMaxBackoffMs) {
+    throw new Error(
+      `Invalid configuration: INDEXER_RPC_INITIAL_BACKOFF_MS (${config.indexerRpcInitialBackoffMs}) ` +
+        `must not exceed INDEXER_RPC_MAX_BACKOFF_MS (${config.indexerRpcMaxBackoffMs})`,
+    );
+  }
+  if (config.readyMaxPollAgeMs <= config.pollIntervalMs) {
+    throw new Error(
+      `Invalid configuration: READY_MAX_POLL_AGE_MS (${config.readyMaxPollAgeMs}) ` +
+        `must be greater than POLL_INTERVAL_MS (${config.pollIntervalMs})`,
+    );
   }
 }

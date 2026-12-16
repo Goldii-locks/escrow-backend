@@ -14,6 +14,11 @@ const {
   setDb,
 } = await import("../src/indexer/db.js");
 const { deliverWebhooks } = await import("../src/indexer/webhook-delivery.js");
+const {
+  sendOpsAlert,
+  setOpsAlertTransport,
+  resetOpsAlertState,
+} = await import("../src/utils/ops-alerts.js");
 
 const CONTRACT_ID = "COPSALERTAUTO00000000000000000000000000000000000000000000001";
 const WEBHOOK_URL = "https://example.com/hook";
@@ -70,5 +75,69 @@ describe("ops alert when a webhook subscription is auto-disabled (#1042)", () =>
       ([alert]) => (alert as { title: string }).title,
     );
     expect(titles).toContain("Webhook subscription auto-disabled");
+  });
+});
+
+describe("ops alert delivery status handling (#1061)", () => {
+  const originalFetch = global.fetch;
+  const originalWebhookUrl = process.env.OPS_ALERT_WEBHOOK_URL;
+  const originalSlackUrl = process.env.SLACK_WEBHOOK_URL;
+  const originalDiscordUrl = process.env.DISCORD_WEBHOOK_URL;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetOpsAlertState();
+    process.env.OPS_ALERT_WEBHOOK_URL = "https://hooks.example.com/ops";
+    delete process.env.SLACK_WEBHOOK_URL;
+    delete process.env.DISCORD_WEBHOOK_URL;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    setOpsAlertTransport(null);
+    resetOpsAlertState();
+    if (originalWebhookUrl === undefined) delete process.env.OPS_ALERT_WEBHOOK_URL;
+    else process.env.OPS_ALERT_WEBHOOK_URL = originalWebhookUrl;
+    if (originalSlackUrl === undefined) delete process.env.SLACK_WEBHOOK_URL;
+    else process.env.SLACK_WEBHOOK_URL = originalSlackUrl;
+    if (originalDiscordUrl === undefined) delete process.env.DISCORD_WEBHOOK_URL;
+    else process.env.DISCORD_WEBHOOK_URL = originalDiscordUrl;
+  });
+
+  it("logs a warning with the status on a 500 and does not suppress an immediate retry", async () => {
+    const fetchStub = jest.fn(async () => ({
+      ok: false,
+      status: 500,
+    }) as unknown as Response);
+    global.fetch = fetchStub as unknown as typeof fetch;
+
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await sendOpsAlert({
+        title: "Test alert",
+        message: "Something broke",
+        severity: "error",
+      });
+
+      const warnCalls = warnSpy.mock.calls.map((args) =>
+        args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "),
+      );
+      expect(
+        warnCalls.some(
+          (line) => line.includes("Ops alert delivery failed") && line.includes("500"),
+        ),
+      ).toBe(true);
+
+      // Same alert sent again immediately must not be suppressed by the dedup window.
+      await sendOpsAlert({
+        title: "Test alert",
+        message: "Something broke",
+        severity: "error",
+      });
+
+      expect(fetchStub).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

@@ -98,12 +98,15 @@ async function deliverOpsAlert(url: string, alert: OpsAlert): Promise<void> {
   const timer = setTimeout(() => controller.abort(), OPS_ALERT_TIMEOUT_MS);
   timer.unref?.();
   try {
-    await fetch(url, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(buildOpsAlertPayload(alert)),
       signal: controller.signal,
     });
+    if (!res.ok) {
+      throw new Error(`Ops alert webhook returned ${res.status}`);
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -128,15 +131,17 @@ export function sendOpsAlert(alert: OpsAlert): void {
       });
       return;
     }
-    lastSentAtByTitle.set(alert.title, now);
-
     const transport = transportOverride ?? deliverOpsAlert;
-    void Promise.resolve(transport(url, alert)).catch((err) => {
-      logger.warn("Ops alert delivery failed", {
-        title: alert.title,
-        error: err instanceof Error ? err.message : String(err),
+    void Promise.resolve(transport(url, alert))
+      .then(() => {
+        lastSentAtByTitle.set(alert.title, now);
+      })
+      .catch((err) => {
+        logger.warn("Ops alert delivery failed", {
+          title: alert.title,
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
-    });
   } catch (err) {
     // Alerting must never change the behaviour of the code being reported on.
     logger.debug("Ops alert dispatch skipped", {
