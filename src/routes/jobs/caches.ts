@@ -3,6 +3,53 @@ import NodeCache from "node-cache";
 import { config } from "../../config.js";
 import { safeCacheSet } from "../../utils/cache.js";
 
+interface ContractIndexedCache {
+  readonly cache: NodeCache;
+  readonly keysByContract: Map<string, Set<string>>;
+}
+
+function extractPrefixedContractId(rawKey: string | number): string | undefined {
+  const key = String(rawKey);
+  const separatorIndex = key.indexOf(":");
+  return separatorIndex > 0 ? key.slice(0, separatorIndex) : undefined;
+}
+
+function createContractIndexedCache(options: NodeCache.Options): ContractIndexedCache {
+  const cache = new NodeCache(options);
+  const keysByContract = new Map<string, Set<string>>();
+
+  const removeIndexedKey = (rawKey: string | number): void => {
+    const key = String(rawKey);
+    const contractId = extractPrefixedContractId(key);
+    if (!contractId) return;
+    const keys = keysByContract.get(contractId);
+    if (!keys) return;
+    keys.delete(key);
+    if (keys.size === 0) {
+      keysByContract.delete(contractId);
+    }
+  };
+
+  cache.on("set", (rawKey: string | number) => {
+    const key = String(rawKey);
+    const contractId = extractPrefixedContractId(key);
+    if (!contractId) return;
+    let keys = keysByContract.get(contractId);
+    if (!keys) {
+      keys = new Set<string>();
+      keysByContract.set(contractId, keys);
+    }
+    keys.add(key);
+  });
+  cache.on("del", removeIndexedKey);
+  cache.on("expired", removeIndexedKey);
+  cache.on("flush", () => {
+    keysByContract.clear();
+  });
+
+  return { cache, keysByContract };
+}
+
 export const WHITELIST_TTL = config.whitelistCacheTtlS;
 export const whitelistCache = new NodeCache({
   stdTTL: WHITELIST_TTL,
@@ -29,11 +76,12 @@ export interface BuildTxPayload {
 }
 
 export const CLAIM_AUTO_RELEASE_TTL = config.claimAutoReleaseCacheTtlS;
-export const claimAutoReleaseCache = new NodeCache({
+const claimAutoReleaseIndexed = createContractIndexedCache({
   stdTTL: CLAIM_AUTO_RELEASE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
 });
+export const claimAutoReleaseCache = claimAutoReleaseIndexed.cache;
 export const inFlightClaimAutoReleaseRequests = new Map<string, Promise<BuildTxPayload>>();
 export function resetClaimAutoReleaseCache(): void {
   claimAutoReleaseCache.flushAll();
@@ -73,11 +121,12 @@ export function resetTxStatusCache(): void {
 }
 
 export const BUILD_TX_CACHE_TTL = config.buildTxCacheTtlS;
-export const buildTxCache = new NodeCache({
+const buildTxIndexed = createContractIndexedCache({
   stdTTL: BUILD_TX_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
 });
+export const buildTxCache = buildTxIndexed.cache;
 export const inFlightBuildTxRequests = new Map<string, Promise<BuildTxPayload>>();
 export function resetBuildTxCache(): void {
   buildTxCache.flushAll();
@@ -93,11 +142,12 @@ export function buildTxCacheKey(
 }
 
 export const TIME_REMAINING_CACHE_TTL = config.timeRemainingCacheTtlS;
-export const timeRemainingCache = new NodeCache({
+const timeRemainingIndexed = createContractIndexedCache({
   stdTTL: TIME_REMAINING_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
 });
+export const timeRemainingCache = timeRemainingIndexed.cache;
 export const inFlightTimeRemainingRequests = new Map<string, Promise<number>>();
 export function resetTimeRemainingCache(): void {
   timeRemainingCache.flushAll();
@@ -105,11 +155,12 @@ export function resetTimeRemainingCache(): void {
 }
 
 export const PARTIAL_RELEASE_CACHE_TTL = config.partialReleaseCacheTtlS;
-export const partialReleaseCache = new NodeCache({
+const partialReleaseIndexed = createContractIndexedCache({
   stdTTL: PARTIAL_RELEASE_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
 });
+export const partialReleaseCache = partialReleaseIndexed.cache;
 export const inFlightPartialReleaseRequests = new Map<string, Promise<BuildTxPayload>>();
 export function resetPartialReleaseCache(): void {
   partialReleaseCache.flushAll();
@@ -121,34 +172,39 @@ export function resetPartialReleaseCache(): void {
 // ---------------------------------------------------------------------------
 
 export const FEE_PREVIEW_CACHE_TTL = config.feePreviewCacheTtlS;
-export const feePreviewCache = new NodeCache({
+const feePreviewIndexed = createContractIndexedCache({
   stdTTL: FEE_PREVIEW_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
 });
+export const feePreviewCache = feePreviewIndexed.cache;
 export const inFlightFeePreviewRequests = new Map<string, Promise<unknown>>();
 export function resetFeePreviewCache(): void {
   feePreviewCache.flushAll();
   inFlightFeePreviewRequests.clear();
 }
 
+const indexedPrefixedCaches: readonly ContractIndexedCache[] = [
+  claimAutoReleaseIndexed,
+  buildTxIndexed,
+  timeRemainingIndexed,
+  partialReleaseIndexed,
+  feePreviewIndexed,
+];
+
 /**
  * Drop every cached value that an indexed event may have changed for one
- * contract (#934). All per-contract caches use a `<contractId>:` key prefix;
- * the whitelist cache is keyed by the bare contract id and needs its own delete.
+ * contract (#934, #1095). Uses per-cache contract indexes instead of listing
+ * all keys across the five prefixed caches; the whitelist cache is keyed by
+ * the bare contract id and needs its own delete.
  */
 export function invalidateContractCaches(contractId: string): void {
-  const prefix = `${contractId}:`;
-  const prefixedCaches = [
-    claimAutoReleaseCache,
-    buildTxCache,
-    timeRemainingCache,
-    partialReleaseCache,
-    feePreviewCache,
-  ];
-  for (const cache of prefixedCaches) {
-    for (const key of cache.keys()) {
-      if (key.startsWith(prefix)) cache.del(key);
+  for (const { cache, keysByContract } of indexedPrefixedCaches) {
+    const keys = keysByContract.get(contractId);
+    if (keys && keys.size > 0) {
+      const keysToDelete = [...keys];
+      keysByContract.delete(contractId);
+      cache.del(keysToDelete);
     }
   }
   whitelistCache.del(contractId);
