@@ -499,6 +499,7 @@ describe("Soroban quickstart E2E: deliver → partial approve → approve → di
     const disputed = await callThroughBackend(state.contractId, "raise_dispute", client, [
       addr(state.client),
       u32(1),
+      { type: "bytes", value: "11".repeat(32) }, // reason_hash
     ]);
     await expectIndexedEvent(state.contractId, "dispute", disputed);
     await expectMilestoneStatus(state.contractId, 1, "Disputed");
@@ -509,6 +510,7 @@ describe("Soroban quickstart E2E: deliver → partial approve → approve → di
       addr(state.arbiter),
       u32(1),
       { type: "bool", value: true },
+      { type: "bytes", value: "22".repeat(32) }, // decision_hash
     ]);
     await expectIndexedEvent(state.contractId, "resolve", hash);
     await expectMilestoneStatus(state.contractId, 1, "Released");
