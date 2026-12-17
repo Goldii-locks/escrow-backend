@@ -88,6 +88,13 @@ beforeAll(async () => {
       SOROBAN_NETWORK_PASSPHRASE: state.networkPassphrase,
       ADMIN_API_KEY,
       // Index quickly, and never serve a stale empty by-wallet page.
+      // The lifecycle tests submit and build far more transactions per minute
+      // than the production per-route limits (e.g. 5 submits/min) allow.
+      SUBMIT_RATE_MAX: "1000",
+      BUILD_TX_RATE_MAX: "1000",
+      PARTIAL_RELEASE_RATE_MAX: "1000",
+      CLAIM_AUTO_RELEASE_RATE_MAX: "1000",
+      JOB_CONTRACT_RATE_MAX: "1000",
       POLL_INTERVAL_MS: "1000",
       JOBS_BY_WALLET_CACHE_TTL_S: "1",
       // The constructor's init event predates the backend; import it through
