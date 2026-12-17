@@ -18,9 +18,12 @@ jest.unstable_mockModule("@stellar/stellar-sdk/rpc", () => ({
   },
 }));
 
+// Load the real StrKey before the SDK is mocked (config.ts validates CONTRACT_ID with it).
+const { StrKey: actualStrKey } = await import("@stellar/stellar-sdk");
+
 jest.unstable_mockModule("@stellar/stellar-sdk", () => ({
   scValToNative: (value: unknown) => value,
-  StrKey: jest.requireActual<typeof import("@stellar/stellar-sdk")>("@stellar/stellar-sdk").StrKey,
+  StrKey: actualStrKey,
 }));
 
 const {

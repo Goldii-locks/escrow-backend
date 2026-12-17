@@ -7,7 +7,6 @@
  * - PORT=70000 (above 65535) throws naming PORT.
  * - config.port is used by main() instead of raw process.env.PORT.
  */
-import { jest } from "@jest/globals";
 
 describe("config.port (#1065)", () => {
   const OLD_ENV = { ...process.env };

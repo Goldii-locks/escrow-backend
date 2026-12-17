@@ -10,6 +10,7 @@ const ROOT = new URL("..", import.meta.url).pathname;
 /** Documented variables that are intentionally not read from src/. */
 const NOT_READ_BY_SRC = new Set([
   "BACKUP_S3_BUCKET", // read by deploy/backup.sh on the host
+  "PORT", // read via readIntEnv("PORT") in config.ts; the helper scan only matches multi-word names
 ]);
 
 const NAME = /["'`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)["'`]/g;
