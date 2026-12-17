@@ -55,6 +55,7 @@ Legend:
 | `src/indexer/indexer_runner.ts` | live | — |
 | `src/indexer/job-state-cache.ts` | live | — |
 | `src/indexer/ledger-range-tracker.ts` | live | — |
+| `src/indexer/platform-stats.ts` | live | — |
 | `src/indexer/poller.ts` | live | — |
 | `src/indexer/reconciliation.ts` | live | — |
 | `src/indexer/rpc-poller-client.ts` | live | — |

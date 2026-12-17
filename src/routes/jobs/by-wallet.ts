@@ -3,7 +3,6 @@ import type { Request, Response } from "express";
 import {
   getJobsByWallet,
   byWalletSecurityHeaders,
-  sendError,
   sendSuccess,
   validate,
   byWalletParamsSchema,
@@ -13,6 +12,7 @@ import {
 } from "./shared.js";
 import { rejectedQueryLogMeta, truncateForLog } from "../../utils/log-redaction.js";
 import { walletLookupLimiter } from "../../middleware/rateLimiter.js";
+import { setErrorContext } from "../../middleware/error-handler.js";
 import type {
   RequestWithValidatedQuery,
   ByWalletQuery,
@@ -40,6 +40,7 @@ router.get(
   ),
   async (req: Request, res: Response) => {
     const address = req.params.address as string;
+    setErrorContext(res, { operation: "jobs-by-wallet", address: maskAddress(address) });
 
     // Deliberately unauthenticated. Every field this returns (contract_id,
     // role, milestone_count, latest_event_type, latest_ledger,
@@ -52,21 +53,15 @@ router.get(
     // not offer directly, so nginx rate limits this path separately. See
     // escrow-frontend/nginx.conf, zone=api_public_read.
 
-    try {
-      const { page, limit, role, state } = (req as RequestWithValidatedQuery)
-        .validatedQuery as ByWalletQuery;
+    const { page, limit, role, state } = (req as RequestWithValidatedQuery)
+      .validatedQuery as ByWalletQuery;
 
-      logger.info("Fetching jobs by wallet", { address: maskAddress(address), page, limit, role, state });
-      logger.debug("Fetching jobs by wallet (full address)", { address, page, limit, role, state });
-      const result = await getJobsByWallet(address, page, limit, { role, state });
-      logger.info("Jobs lookup completed", { address: maskAddress(address), page, limit, role, state, total: result.total });
-      logger.debug("Jobs lookup completed (full address)", { address, page, limit, role, state, total: result.total });
-      sendSuccess(res, result);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      logger.error("Jobs lookup failed", { address: maskAddress(address), error: message });
-      sendError(res, 500, "Internal server error");
-    }
+    logger.info("Fetching jobs by wallet", { address: maskAddress(address), page, limit, role, state });
+    logger.debug("Fetching jobs by wallet (full address)", { address, page, limit, role, state });
+    const result = await getJobsByWallet(address, page, limit, { role, state });
+    logger.info("Jobs lookup completed", { address: maskAddress(address), page, limit, role, state, total: result.total });
+    logger.debug("Jobs lookup completed (full address)", { address, page, limit, role, state, total: result.total });
+    sendSuccess(res, result);
   },
 );
 export default router;

@@ -20,30 +20,39 @@ export const resetClientErrorRateLimitBuckets = (): void => {
 
 const jsonParser = express.json({ limit: "4kb" });
 
+/** Fixed responses for body-parser failures; anything else it rejects is a 400. */
+const PARSER_ERRORS: Record<number, string> = {
+  413: "Payload too large",
+  415: "Unsupported media type",
+};
+
+/** The route's only body parser: app.ts mounts it ahead of the global one (#1084). */
 function parseClientErrorBody(
   req: Request,
   res: Response,
   next: NextFunction,
 ): void {
-  // If already parsed (e.g. in test setup), check byte length
-  if (req.body && Object.keys(req.body).length > 0) {
-    const rawLength = req.headers["content-length"]
-      ? parseInt(req.headers["content-length"], 10)
-      : Buffer.byteLength(JSON.stringify(req.body));
-    if (rawLength > 4096) {
-      sendError(res, 400, "Payload too large");
-      return;
-    }
-    next();
+  // express.json() skips other content types instead of rejecting them.
+  // `is` returns null, not false, when there is no body at all.
+  // An empty body (Content-Length: 0) has no media type to reject; the handler
+  // answers it with a 400 like any other missing body.
+  if (req.is("application/json") === false && req.headers["content-length"] !== "0") {
+    sendError(res, 415, PARSER_ERRORS[415]);
     return;
   }
 
-  jsonParser(req, res, (err) => {
-    if (err) {
-      sendError(res, 400, "Invalid request body");
+  jsonParser(req, res, (err?: unknown) => {
+    if (!err) {
+      next();
       return;
     }
-    next();
+    const status = (err as { status?: unknown }).status;
+    if (typeof status !== "number" || status < 400 || status > 499) {
+      next(err);
+      return;
+    }
+    const message = PARSER_ERRORS[status];
+    sendError(res, message ? status : 400, message ?? "Invalid request body");
   });
 }
 

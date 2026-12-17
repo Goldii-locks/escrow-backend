@@ -28,12 +28,14 @@ jest.unstable_mockModule("../src/utils/logger.js", () => ({
 process.env.NODE_ENV = "test";
 
 const { default: router } = await import("../src/routes/jobs.js");
+const { globalErrorHandler } = await import("../src/middleware/error-handler.js");
 
 function buildApp() {
   const app = express();
   app.use(express.json());
   app.use(autoAuth);
   app.use("/api/jobs", router);
+  app.use(globalErrorHandler);
   return app;
 }
 
@@ -69,7 +71,7 @@ describe("GET /api/jobs/by-wallet/:address – hardening", () => {
       .expect(500);
 
     const errorEntries = mockLogger.error.mock.calls as unknown as [string, Record<string, unknown>][];
-    expect(errorEntries.some(([message]) => message === "Jobs lookup failed")).toBe(true);
+    expect(errorEntries.some(([message]) => message === "Unhandled error")).toBe(true);
     expect(errorEntries.some(([, meta]) => (meta as any).address === "GB5C\u2026ZHUV")).toBe(true);
   });
 

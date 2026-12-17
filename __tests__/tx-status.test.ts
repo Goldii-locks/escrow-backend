@@ -27,8 +27,17 @@ function buildApp() {
   return app;
 }
 
-function resultXdr(code: "txSuccess" | "txFailed") {
-  return { feeCharged: 100n, result: { type: code } };
+/** A real TransactionResult, decoded from base64 as the RPC client does (#1087). */
+function resultXdr(code: "txSuccess" | "txFailed"): xdr.TransactionResult {
+  const encoded = new xdr.TransactionResult({
+    feeCharged: 100n,
+    result:
+      code === "txSuccess"
+        ? xdr.TransactionResultResult.txSuccess([])
+        : xdr.TransactionResultResult.txFailed([]),
+    ext: xdr.TransactionResultExt.v0(),
+  }).toXdr("base64");
+  return xdr.TransactionResult.fromXdr(encoded, "base64");
 }
 
 const ESCROW_ID = Buffer.alloc(32, 1);
@@ -95,6 +104,15 @@ describe("GET /api/jobs/tx/:hash (#865)", () => {
     });
     await request(buildApp()).get(`/api/jobs/tx/${HASH}`).expect(200);
     expect(mockGetTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a null resultCode when the RPC sent no result XDR (#1087)", async () => {
+    mockGetTransaction.mockResolvedValue({ status: "FAILED", ledger: 99, createdAt: 1700000001 });
+    const res = await request(buildApp()).get(`/api/jobs/tx/${HASH}`).expect(200);
+    expect(res.body.data).toEqual({
+      status: "FAILED", ledger: 99, createdAt: 1700000001, resultCode: null,
+      error: "Transaction failed on-chain",
+    });
   });
 
   it("maps a FAILED contract error to the escrow error message", async () => {

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { getDb } from "./db.js";
+import { deleteEventsWithStats } from "./platform-stats.js";
 import logger from "../utils/logger.js";
 import { FailureMonitor } from "./failure-monitor.js";
 
@@ -306,13 +307,9 @@ export function pruneOldEvents(db: Database.Database, retentionDays: number): nu
   // prepare/execution failure is attributed to the prune_old_events stage and
   // emitted as a failure diagnostic before propagating.
   const pruneTransaction = (days: number): number => {
-    const deleteStmt = db.prepare(
-      `DELETE FROM events WHERE created_at < datetime('now', '-' || ? || ' days')`
+    const tx = db.transaction((d: number) =>
+      deleteEventsWithStats(db, "created_at < datetime('now', '-' || ? || ' days')", [d]),
     );
-    const tx = db.transaction((d: number) => {
-      const result = deleteStmt.run(d);
-      return result.changes;
-    });
     return tx(days);
   };
 
@@ -742,14 +739,12 @@ export function pruneEventsInLedgerRange(
     throw new Error(validation.error);
   }
 
-  const deleteStmt = db.prepare(
-    `DELETE FROM events WHERE ledger_sequence >= ? AND ledger_sequence <= ?`,
+  const tx = db.transaction(() =>
+    deleteEventsWithStats(db, "ledger_sequence >= ? AND ledger_sequence <= ?", [
+      startLedger,
+      endLedger,
+    ]),
   );
-
-  const tx = db.transaction(() => {
-    const result = deleteStmt.run(startLedger, endLedger);
-    return result.changes;
-  });
 
   const prunedEvents = timeVacuumOperation(
     "prune_ledger_range",

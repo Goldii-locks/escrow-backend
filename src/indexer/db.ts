@@ -10,6 +10,15 @@ import { safeCacheSet } from "../utils/cache.js";
 import {
   getSqliteSchemaManagerFailureMonitor,
 } from "./sqlite_schema_manager.js";
+import {
+  PLATFORM_STATS_SCHEMA,
+  affectsPlatformStats,
+  deleteEventsWithStats,
+  readPlatformTotals,
+  rebuildPlatformStats,
+  refreshPlatformStats,
+  type PlatformTotals,
+} from "./platform-stats.js";
 import { jobStateCache, invalidateJobState } from "./job-state-cache.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -795,6 +804,14 @@ const MIGRATIONS: Migration[] = [
         "INSERT INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)",
       );
       for (const { id } of ids) insert.run(id, generateSigningSecret());
+    },
+  },
+  {
+    version: 28,
+    description: "create platform_stats table and backfill it from events (#1085)",
+    up: (database) => {
+      database.exec(PLATFORM_STATS_SCHEMA);
+      rebuildPlatformStats(database);
     },
   },
 ];
@@ -1690,6 +1707,7 @@ export function insertEvent(
     if (result.changes > 0) {
       recordJobParticipants(db, contractId, eventType, dataJson);
       updateJobSummaryOnEvent(db, contractId, eventType, dataJson);
+      if (affectsPlatformStats(eventType)) refreshPlatformStats(db, [contractId]);
     }
     return result.changes > 0;
   });
@@ -2053,6 +2071,7 @@ export function insertEventBatch(events: EventRow[], newLedger: number): void {
   );
 
   const batchTransaction = db.transaction(() => {
+    const statsContracts = new Set<string>();
     for (const ev of events) {
       const res = insertStmt.run(
         ev.contractId,
@@ -2067,8 +2086,10 @@ export function insertEventBatch(events: EventRow[], newLedger: number): void {
       if (res.changes > 0) {
         recordJobParticipants(db, ev.contractId, ev.eventType, ev.dataJson);
         updateJobSummaryOnEvent(db, ev.contractId, ev.eventType, ev.dataJson);
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       }
     }
+    refreshPlatformStats(db, statsContracts);
     updateLedger.run(newLedger.toString());
   });
 
@@ -3116,109 +3137,19 @@ export function iterateEventsByContract(
     .iterate(contractId) as IterableIterator<EventDbRow>;
 }
 
-export interface PlatformStats {
-  escrows: number;
-  funded: Record<string, string>;
-  released: Record<string, string>;
-  openDisputes: number;
+export interface PlatformStats extends PlatformTotals {
   updatedAt: string;
 }
 
 let platformStatsCache: { value: PlatformStats; expiresAt: number } | null = null;
 
-function resolveEventToken(contractId: string, data: Record<string, unknown>): string {
-  const token = data.token;
-  if (typeof token === "string" && token.length > 0) return token;
-  const row = getDb()
-    .prepare(
-      `SELECT data_json FROM events
-       WHERE contract_id = ? AND event_type IN ('init', 'fund', 'msfund')
-         AND json_extract(data_json, '$.token') IS NOT NULL
-       ORDER BY ledger_sequence ASC, id ASC
-       LIMIT 1`
-    )
-    .get(contractId) as { data_json: string } | undefined;
-  if (!row) return "unknown";
-  try {
-    const t = (JSON.parse(row.data_json) as { token?: unknown }).token;
-    return typeof t === "string" && t.length > 0 ? t : "unknown";
-  } catch {
-    return "unknown";
-  }
-}
-
-function extractEventAmount(data: Record<string, unknown>): bigint {
-  for (const key of ["amount", "total_amount", "amount_released", "value"]) {
-    const v = data[key];
-    if (typeof v === "string" && /^-?\d+$/.test(v.trim())) return BigInt(v.trim());
-    if (typeof v === "number" && Number.isInteger(v)) return BigInt(v);
-    if (typeof v === "bigint") return v;
-  }
-  return 0n;
-}
-
+/** Platform totals, read from `platform_stats` and cached for a minute (#1085). */
 export function getPlatformStats(nowMs = Date.now()): PlatformStats {
   if (platformStatsCache && platformStatsCache.expiresAt > nowMs) {
     return platformStatsCache.value;
   }
-  const db = getDb();
-
-  const escrowsRow = db
-    .prepare("SELECT COUNT(*) AS cnt FROM events WHERE event_type = 'created'")
-    .get() as { cnt: number };
-
-  const funded: Record<string, bigint> = {};
-  for (const row of db
-    .prepare(
-      "SELECT contract_id, data_json FROM events WHERE event_type IN ('fund', 'msfund')"
-    )
-    .iterate() as IterableIterator<{ contract_id: string; data_json: string }>) {
-    try {
-      const data = JSON.parse(row.data_json) as Record<string, unknown>;
-      const token = resolveEventToken(row.contract_id, data);
-      funded[token] = (funded[token] ?? 0n) + extractEventAmount(data);
-    } catch {
-      // skip malformed
-    }
-  }
-
-  const released: Record<string, bigint> = {};
-  for (const row of db
-    .prepare(
-      "SELECT contract_id, data_json FROM events WHERE event_type IN ('approve', 'claim')"
-    )
-    .iterate() as IterableIterator<{ contract_id: string; data_json: string }>) {
-    try {
-      const data = JSON.parse(row.data_json) as Record<string, unknown>;
-      const token = resolveEventToken(row.contract_id, data);
-      released[token] = (released[token] ?? 0n) + extractEventAmount(data);
-    } catch {
-      // skip malformed
-    }
-  }
-
-  const openDisputesRow = db
-    .prepare(
-      `WITH dispute_marks AS (
-         SELECT
-           contract_id,
-           COALESCE(CAST(json_extract(data_json, '$.milestone_index') AS TEXT), '') AS milestone_key,
-           MAX(CASE WHEN event_type = 'dispute' THEN id ELSE 0 END) AS last_dispute_id,
-           MAX(CASE WHEN event_type IN ('resolve', 'arbsplit', 'dispescal') THEN id ELSE 0 END) AS last_resolve_id
-         FROM events
-         WHERE event_type IN ('dispute', 'resolve', 'arbsplit', 'dispescal')
-         GROUP BY contract_id, milestone_key
-       )
-       SELECT COUNT(*) AS cnt FROM dispute_marks
-       WHERE last_dispute_id > last_resolve_id`
-    )
-    .get() as { cnt: number };
-
   const value: PlatformStats = {
-    escrows: escrowsRow?.cnt ?? 0,
-    funded: Object.fromEntries(Object.entries(funded).map(([k, v]) => [k, v.toString()])),
-    released: Object.fromEntries(Object.entries(released).map(([k, v]) => [k, v.toString()])),
-    openDisputes: openDisputesRow?.cnt ?? 0,
+    ...readPlatformTotals(getDb()),
     updatedAt: new Date(nowMs).toISOString(),
   };
   platformStatsCache = { value, expiresAt: nowMs + 60_000 };
@@ -3971,6 +3902,7 @@ export function insertHistoricalEventBatch(
 
   const importTransaction = db.transaction(() => {
     let inserted = 0;
+    const statsContracts = new Set<string>();
     for (const ev of events) {
       const result = insertStmt.run(
         ev.contractId,
@@ -3986,8 +3918,11 @@ export function insertHistoricalEventBatch(
         inserted += 1;
         recordJobParticipants(db, ev.contractId, ev.eventType, ev.dataJson);
         updateJobSummaryOnEvent(db, ev.contractId, ev.eventType, ev.dataJson);
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       }
     }
+
+    refreshPlatformStats(db, statsContracts);
 
     if (options.advanceLivePointer) {
       const current = getLastIndexedLedger();
@@ -4272,6 +4207,7 @@ export function insertEventsWithDedup(
   `);
 
   const write = db.transaction(() => {
+    const statsContracts = new Set<string>();
     for (const ev of events) {
       const result = insertStmt.run(
         ev.contractId,
@@ -4285,10 +4221,13 @@ export function insertEventsWithDedup(
         newEventsInserted++;
         recordJobParticipants(db, ev.contractId, ev.eventType, ev.dataJson);
         updateJobSummaryOnEvent(db, ev.contractId, ev.eventType, ev.dataJson);
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       } else {
         duplicatesFound++;
       }
     }
+
+    refreshPlatformStats(db, statsContracts);
 
     initializeSyncRangesTable();
 
@@ -4322,12 +4261,11 @@ export function deleteEventsInRange(
 ): number {
   const db = getDb();
   const tx = db.transaction(() => {
-    const result = db
-      .prepare(
-        `DELETE FROM events
-         WHERE ledger_sequence >= ? AND ledger_sequence <= ?`,
-      )
-      .run(startLedger, endLedger);
+    const deleted = deleteEventsWithStats(
+      db,
+      "ledger_sequence >= ? AND ledger_sequence <= ?",
+      [startLedger, endLedger],
+    );
 
     const hasSyncRanges = db
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sync_ranges'")
@@ -4339,7 +4277,7 @@ export function deleteEventsInRange(
       ).run(startLedger, endLedger);
     }
 
-    return result.changes;
+    return deleted;
   });
   return tx();
 }

@@ -2,6 +2,7 @@ import { Router } from "express";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { strictLimiter } from "../middleware/rateLimiter.js";
+import { setErrorContext } from "../middleware/error-handler.js";
 import { validate } from "../middleware/validate.js";
 import { contractIdSchema } from "../schemas/jobs.js";
 import {
@@ -12,7 +13,6 @@ import {
   warnTokenMetadataFailure,
 } from "../utils/token-metadata.js";
 import { sendError, sendSuccess } from "../utils/api-response.js";
-import logger from "../utils/logger.js";
 
 const tokenParamsSchema = z.object({ contractId: contractIdSchema });
 
@@ -32,6 +32,7 @@ router.get(
   validate(tokenParamsSchema, "params"),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
+    setErrorContext(res, { operation: "token-metadata", contractId });
     try {
       const metadata = await resolveTokenMetadata(contractId);
       res.setHeader("Cache-Control", "public, max-age=3600");
@@ -57,11 +58,9 @@ router.get(
         sendError(res, 404, "Token metadata not found for this contract");
         return;
       }
-      logger.error("Token metadata lookup failed", {
-        contractId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      sendError(res, 500, "Internal server error");
+      // Unexpected failures go to the global error handler, which reports
+      // them once and answers with the generic 500 (#1086).
+      throw err;
     }
   },
 );
