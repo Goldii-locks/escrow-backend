@@ -19,6 +19,8 @@ jest.unstable_mockModule("@stellar/stellar-sdk/rpc", () => ({
 
 jest.unstable_mockModule("@stellar/stellar-sdk", () => ({
   scValToNative: (value: unknown) => value,
+  // StrKey is needed by src/config.ts for CONTRACT_ID validation (#1067).
+  StrKey: jest.requireActual<typeof import("@stellar/stellar-sdk")>("@stellar/stellar-sdk").StrKey,
 }));
 
 jest.unstable_mockModule("../src/indexer/webhook-delivery.js", () => ({
@@ -29,7 +31,7 @@ jest.unstable_mockModule("../src/indexer/webhook-delivery.js", () => ({
 const { pollEvents, resetFailureState } = await import("../src/indexer/poller.js");
 const { setDb, runMigrations } = await import("../src/indexer/db.js");
 
-const CONTRACT_ID = "CEMAILALERT00000000000000000000000000000000000000000000001";
+const CONTRACT_ID = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
 
 function alertTitles(): string[] {
   return mockSendOpsAlert.mock.calls.map(

@@ -173,14 +173,15 @@ describe("pollEvents() with per-contract pointers", () => {
   });
 
   it("keeps legacy single-contract setups on the global pointer", async () => {
+    const legacyId = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
     setLastIndexedLedger(700);
-    process.env.CONTRACT_ID = "C-ENV";
+    process.env.CONTRACT_ID = legacyId;
     mockGetLatestLedger.mockResolvedValue({ sequence: 705 });
 
     await pollEvents();
     await flushWebhookDeliveryQueueForTests();
 
-    expect(getEventsCalls()).toEqual([{ startLedger: 701, contractIds: ["C-ENV"] }]);
-    expect(mockDeliverWebhooks).toHaveBeenCalledWith(701, 705, ["C-ENV"]);
+    expect(getEventsCalls()).toEqual([{ startLedger: 701, contractIds: [legacyId] }]);
+    expect(mockDeliverWebhooks).toHaveBeenCalledWith(701, 705, [legacyId]);
   });
 });

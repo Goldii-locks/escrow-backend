@@ -5,7 +5,7 @@ import { Networks } from "@stellar/stellar-sdk";
 import { main } from "../src/index.js";
 
 function fakeServer(): Server {
-  return { close: jest.fn() } as unknown as Server;
+  return { close: jest.fn(), once: jest.fn() } as unknown as Server;
 }
 
 describe("startup sequence (#950)", () => {
@@ -43,9 +43,9 @@ describe("startup sequence (#950)", () => {
       "migrations",
       "started",
       "network",
+      "listen",
       "poller",
       "reconciliation",
-      "listen",
       "shutdown",
     ]);
     // The Express app is itself a function.

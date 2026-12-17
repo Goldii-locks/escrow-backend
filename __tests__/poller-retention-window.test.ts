@@ -28,7 +28,7 @@ const { setDb, runMigrations, getActiveContractsWithPointers } = await import(
   "../src/indexer/db.js"
 );
 
-const CONTRACT_ID = "CRETENTION000000000000000000000000000000000000000000000001";
+const CONTRACT_ID = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
 
 describe("extractOldestLedger (#609)", () => {
   it.each([
