@@ -11,7 +11,7 @@ import {
   logger,
   maskAddress,
 } from "./shared.js";
-import { truncateForLog } from "../../utils/log-redaction.js";
+import { rejectedQueryLogMeta, truncateForLog } from "../../utils/log-redaction.js";
 import { walletLookupLimiter } from "../../middleware/rateLimiter.js";
 import type {
   RequestWithValidatedQuery,
@@ -35,8 +35,8 @@ router.get(
   validate(byWalletParamsSchema, "params", (req) =>
     logger.warn("Invalid by-wallet address", { address: truncateForLog(req.params.address) }),
   ),
-  validate(byWalletQuerySchema, "query", (req) =>
-    logger.warn("Invalid by-wallet query", { query: req.query }),
+  validate(byWalletQuerySchema, "query", (req, error) =>
+    logger.warn("Invalid by-wallet query", rejectedQueryLogMeta(req, error)),
   ),
   async (req: Request, res: Response) => {
     const address = req.params.address as string;

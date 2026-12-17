@@ -25,6 +25,8 @@ import logger from "./logger.js";
 import { config } from "../config.js";
 import { safeCacheSet } from "./cache.js";
 import { simulateCall } from "./soroban-call.js";
+import { formatError } from "./format-error.js";
+import { isValidStellarContractId } from "./stellar.js";
 
 /** Metadata resolved for a token contract. */
 export interface TokenMetadata {
@@ -161,22 +163,32 @@ export type TokenViewSimulator = (
 ) => Promise<unknown>;
 
 /**
- * Default simulator: runs the view call through the shared RPC Server in
- * `soroban-call.ts`, whose request timeout (`RPC_TIMEOUT_MS`) bounds the wait
- * on a stalled RPC (#1075).
+ * Default simulator: builds a read-only transaction against the token
+ * contract and asks the Soroban RPC to simulate it. A simulation does not
+ * need a funded source account, so a random keypair is used as the source.
+ *
+ * An error *inside* the simulation response means the contract cannot answer
+ * the call, so it is thrown as `invalid-token`. Anything thrown by the RPC
+ * client is left as is and classified as `upstream` by the resolver (#1078).
  */
 const simulateTokenView: TokenViewSimulator = async (tokenAddress, method) => {
+  if (!isValidStellarContractId(tokenAddress)) {
+    throw new TokenMetadataError(`${tokenAddress} is not a valid contract address`);
+  }
+  // Runs through the shared RPC Server in soroban-call.ts, whose request
+  // timeout (RPC_TIMEOUT_MS) bounds the wait on a stalled RPC (#1075).
   const simulation = (await simulateCall(tokenAddress, method)) as unknown as {
     error?: string;
     result?: { retval?: unknown };
   };
 
-  if (simulation.error || !simulation.result?.retval) {
-    throw new Error(
-      `${method}() simulation failed for ${tokenAddress}: ${
-        simulation.error ?? "no result"
-      }`,
+  if (simulation.error) {
+    throw new TokenMetadataError(
+      `${method}() simulation failed for ${tokenAddress}: ${simulation.error}`,
     );
+  }
+  if (!simulation.result?.retval) {
+    throw new Error(`${method}() simulation returned no result for ${tokenAddress}`);
   }
 
   return scValToNative(simulation.result.retval as never);
@@ -203,6 +215,12 @@ export function setTokenMetadataSimulatorForTests(
  * Token metadata is immutable, so it is cached for a long time. Every write
  * passes `config.tokenMetadataCacheTtlS` as its TTL (#1077).
  */
+/**
+ * Upstream failures say nothing about the token and usually clear quickly, so
+ * they are kept only long enough to absorb a burst of requests (#1078).
+ */
+const UPSTREAM_FAILURE_CACHE_TTL_SECONDS = 5;
+
 const metadataCache = new NodeCache({
   checkperiod: 600,
   useClones: false,
@@ -258,12 +276,47 @@ export interface TokenMetadataOptions {
   simulate?: TokenViewSimulator;
 }
 
+/**
+ * Why a lookup failed (#1078):
+ *  - `invalid-token`: the contract does not provide usable token metadata.
+ *  - `upstream`: the RPC did not answer, so nothing is known about the token.
+ */
+type TokenMetadataErrorKind = "invalid-token" | "upstream";
+
 /** Thrown when the token metadata cannot be resolved from the contract. */
 export class TokenMetadataError extends Error {
-  constructor(message: string) {
+  readonly kind: TokenMetadataErrorKind;
+  /** True when an `upstream` failure was a timeout. */
+  readonly timedOut: boolean;
+
+  constructor(
+    message: string,
+    kind: TokenMetadataErrorKind = "invalid-token",
+    timedOut = false,
+  ) {
     super(message);
     this.name = "TokenMetadataError";
+    this.kind = kind;
+    this.timedOut = timedOut;
   }
+}
+
+/** Whether an error thrown by the RPC client was a timeout. */
+function isTimeoutError(err: unknown): boolean {
+  const { name, code } = (err ?? {}) as { name?: unknown; code?: unknown };
+  return (
+    name === "TimeoutError" ||
+    code === "ETIMEDOUT" ||
+    /time(d[\s-]?)?[\s-]?out|ETIMEDOUT|status code 504/i.test(formatError(err))
+  );
+}
+
+/** Wrap a rejected `decimals()` call, keeping or deriving its failure kind. */
+function toDecimalsError(address: string, reason: unknown): TokenMetadataError {
+  const message = `failed to resolve token decimals for ${address}: ${formatError(reason)}`;
+  return reason instanceof TokenMetadataError
+    ? new TokenMetadataError(message, reason.kind, reason.timedOut)
+    : new TokenMetadataError(message, "upstream", isTimeoutError(reason));
 }
 
 function normalizeTokenAddress(tokenAddress: unknown): string {
@@ -318,9 +371,13 @@ export async function resolveTokenMetadata(
   const cached = metadataCache.get(address) as TokenMetadata | undefined;
   if (cached) return cached;
 
-  const cachedFailure = failureCache.get(address) as string | undefined;
+  const cachedFailure = failureCache.get(address) as TokenMetadataError | undefined;
   if (cachedFailure) {
-    throw new TokenMetadataError(cachedFailure);
+    throw new TokenMetadataError(
+      cachedFailure.message,
+      cachedFailure.kind,
+      cachedFailure.timedOut,
+    );
   }
 
   const simulate = options.simulate ?? simulatorOverride ?? simulateTokenView;
@@ -334,13 +391,16 @@ export async function resolveTokenMetadata(
   ]);
 
   if (decimalsResult.status === "rejected") {
-    const reason =
-      decimalsResult.reason instanceof Error
-        ? decimalsResult.reason.message
-        : String(decimalsResult.reason);
-    const message = `failed to resolve token decimals for ${address}: ${reason}`;
-    safeCacheSet(failureCache, address, message, config.tokenMetadataFailureTtlS);
-    throw new TokenMetadataError(message);
+    const failure = toDecimalsError(address, decimalsResult.reason);
+    safeCacheSet(
+      failureCache,
+      address,
+      failure,
+      failure.kind === "upstream"
+        ? UPSTREAM_FAILURE_CACHE_TTL_SECONDS
+        : config.tokenMetadataFailureTtlS,
+    );
+    throw failure;
   }
 
   const decimals = normalizeDecimals(decimalsResult.value);

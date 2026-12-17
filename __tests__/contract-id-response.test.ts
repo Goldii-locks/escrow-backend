@@ -167,10 +167,10 @@ describe("GET /api/jobs/:contractId – response format and status codes", () =>
       arbiter: ARBITER,
       token: TOKEN,
       funded: true,
-      autoReleaseSeconds: 0,
+      autoReleaseSeconds: null,
       milestones: [{
-        index: 0, amount: "100", releasedAmount: "0", status: "Delivered",
-        deliveredAt: 0, funded: false, specHash: null, deliverable: null,
+        index: 0, amount: "100", releasedAmount: null, status: "Delivered",
+        deliveredAt: null, funded: null, specHash: null, deliverable: null,
       }],
     });
   });

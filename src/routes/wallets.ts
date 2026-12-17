@@ -14,7 +14,7 @@ import {
 } from "../indexer/db.js";
 import { sendError, sendSuccess } from "../utils/api-response.js";
 import logger from "../utils/logger.js";
-import { maskAddress } from "../utils/log-redaction.js";
+import { maskAddress, rejectedQueryLogMeta } from "../utils/log-redaction.js";
 import { formatError } from "../utils/format-error.js";
 
 const router = Router();
@@ -34,8 +34,8 @@ router.get(
       address: maskAddress(typeof req.params.address === "string" ? req.params.address : undefined),
     }),
   ),
-  validate(walletActivityQuerySchema, "query", (req) =>
-    logger.warn("Invalid wallet activity query", { query: req.query }),
+  validate(walletActivityQuerySchema, "query", (req, error) =>
+    logger.warn("Invalid wallet activity query", rejectedQueryLogMeta(req, error)),
   ),
   async (req: Request, res: Response) => {
     const address = req.params.address as string;
@@ -44,17 +44,10 @@ router.get(
         .validatedQuery as WalletActivityQuery;
 
       logger.info("Fetching wallet activity", { address: maskAddress(address), since, limit });
-      logger.debug("Fetching wallet activity (masked address)", { address: maskAddress(address), since, limit });
 
       const result = await getWalletActivity(address, { since, limit });
 
       logger.info("Wallet activity lookup completed", {
-        address: maskAddress(address),
-        since,
-        limit,
-        count: result.activity.length,
-      });
-      logger.debug("Wallet activity lookup completed (masked address)", {
         address: maskAddress(address),
         since,
         limit,

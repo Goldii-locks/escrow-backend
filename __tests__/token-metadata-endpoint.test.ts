@@ -15,7 +15,8 @@ const {
   resolveTokenMetadata,
   setTokenMetadataSimulatorForTests,
   clearTokenMetadataCache,
-} =await import("../src/utils/token-metadata.js");
+  TokenMetadataError,
+} = await import("../src/utils/token-metadata.js");
 const { default: tokenRoutes } = await import("../src/routes/tokens.js");
 
 const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -90,7 +91,7 @@ describe("GET /api/tokens/:contractId (#957)", () => {
 
   it("returns 404 when the contract is not a token", async () => {
     setTokenMetadataSimulatorForTests((async () => {
-      throw new Error("missing");
+      throw new TokenMetadataError("missing");
     }) as any);
     const app = buildApp();
     const res = await request(app).get(`/api/tokens/${NON_TOKEN}`).expect(404);

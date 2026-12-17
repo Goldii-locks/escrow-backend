@@ -32,6 +32,13 @@ function byteLength(value: unknown): number {
   }
 }
 
+/** Unique dotted Zod issue paths; `_root` for issues without a path. */
+function issuePathsOf(error?: ZodError): string[] {
+  return error
+    ? [...new Set(error.issues.map((issue) => issue.path.join(".") || "_root"))]
+    : [];
+}
+
 /** Shape-only description of a rejected request body. */
 export function describeRejectedBody(
   body: unknown,
@@ -41,10 +48,7 @@ export function describeRejectedBody(
     body !== null && typeof body === "object" && !Array.isArray(body)
       ? Object.keys(body as Record<string, unknown>)
       : [];
-  const issuePaths = error
-    ? [...new Set(error.issues.map((issue) => issue.path.join(".") || "_root"))]
-    : [];
-  return { bodyKeys, bodyBytes: byteLength(body), issuePaths };
+  return { bodyKeys, bodyBytes: byteLength(body), issuePaths: issuePathsOf(error) };
 }
 
 /** `describeRejectedBody` for an Express request. */
@@ -129,4 +133,25 @@ export function truncateForLog(value: unknown): string {
   return str.length > UNTRUSTED_LOG_PREFIX_LENGTH
     ? `${str.slice(0, UNTRUSTED_LOG_PREFIX_LENGTH)}\u2026`
     : str;
+}
+
+/** Max query parameter names kept in a log line. */
+const MAX_LOGGED_QUERY_KEYS = 5;
+
+/**
+ * Bounded description of a rejected query string (#1082). Values are never
+ * logged. Parameter names are caller-controlled as well, so their number and
+ * length are capped; `issuePaths` comes from our schema and names the
+ * parameters that failed.
+ */
+export function rejectedQueryLogMeta(
+  req: Request,
+  error?: ZodError,
+): { queryKeys: string[]; queryKeyCount: number; issuePaths: string[] } {
+  const keys = Object.keys(req.query);
+  return {
+    queryKeys: keys.slice(0, MAX_LOGGED_QUERY_KEYS).map(truncateForLog),
+    queryKeyCount: keys.length,
+    issuePaths: issuePathsOf(error),
+  };
 }
