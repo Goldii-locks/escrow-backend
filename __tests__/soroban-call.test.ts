@@ -77,6 +77,32 @@ describe("classifySimError", () => {
     expect(res.message).toBe("Contract not found on network");
   });
 
+  it("prefers the contract error code over 'not found' diagnostics (#1073)", () => {
+    const raw =
+      'HostError: Error(Contract, #3)\nEvent log: ["failing with contract error", "entry not found"]';
+    expect(classifySimError(raw, "escrow")).toEqual({
+      status: 409,
+      message: "Escrow is already funded",
+      code: 3,
+      name: "AlreadyFunded",
+    });
+    expect(classifySimError(raw)).toEqual({
+      status: 422,
+      message: "Contract execution reverted (error code 3)",
+      code: 3,
+    });
+  });
+
+  it.each(["contract not found", "ContractNotFound", "entry not found"])(
+    "still maps %s without a contract error code to 404 (#1073)",
+    (raw) => {
+      expect(classifySimError(raw, "escrow")).toEqual({
+        status: 404,
+        message: "Contract not found on network",
+      });
+    },
+  );
+
   it("maps timeout to 504", () => {
     const res = classifySimError("request timeout");
     expect(res.status).toBe(504);

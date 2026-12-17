@@ -19,19 +19,12 @@
  * — the single static asset table in `src/`.
  */
 
-import {
-  Account,
-  Contract,
-  Keypair,
-  TransactionBuilder,
-  scValToNative,
-} from "@stellar/stellar-sdk";
-import { Server } from "@stellar/stellar-sdk/rpc";
+import { scValToNative } from "@stellar/stellar-sdk";
 import NodeCache from "node-cache";
 import logger from "./logger.js";
 import { config } from "../config.js";
 import { safeCacheSet } from "./cache.js";
-import { rpcAllowHttp } from "./rpc-allow-http.js";
+import { simulateCall } from "./soroban-call.js";
 
 /** Metadata resolved for a token contract. */
 export interface TokenMetadata {
@@ -114,12 +107,6 @@ export function normalizeTokenSymbol(symbol?: string | null): string {
 // SEP-41 simulation
 // ---------------------------------------------------------------------------
 
-const RPC_URL =
-  process.env.SOROBAN_RPC_URL || "https://soroban-testnet.stellar.org";
-const NETWORK_PASSPHRASE =
-  process.env.SOROBAN_NETWORK_PASSPHRASE || "Test SDF Network ; September 2015";
-const BASE_FEE = "100";
-
 /** The SEP-41 view calls resolved for every token. */
 export type TokenMetadataViewMethod = "decimals" | "symbol" | "name";
 
@@ -133,22 +120,12 @@ export type TokenViewSimulator = (
 ) => Promise<unknown>;
 
 /**
- * Default simulator: builds a read-only transaction against the token
- * contract and asks the Soroban RPC to simulate it. A simulation does not
- * need a funded source account, so a random keypair is used as the source.
+ * Default simulator: runs the view call through the shared RPC Server in
+ * `soroban-call.ts`, whose request timeout (`RPC_TIMEOUT_MS`) bounds the wait
+ * on a stalled RPC (#1075).
  */
 const simulateTokenView: TokenViewSimulator = async (tokenAddress, method) => {
-  const server = new Server(RPC_URL, { allowHttp: rpcAllowHttp(RPC_URL) });
-  const source = new Account(Keypair.random().publicKey(), "0");
-  const tx = new TransactionBuilder(source, {
-    fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(new Contract(tokenAddress).call(method))
-    .setTimeout(30)
-    .build();
-
-  const simulation = (await server.simulateTransaction(tx)) as unknown as {
+  const simulation = (await simulateCall(tokenAddress, method)) as unknown as {
     error?: string;
     result?: { retval?: unknown };
   };

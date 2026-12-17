@@ -87,6 +87,36 @@ export function maskAddress(address: string | undefined | null): string {
   return `${address.slice(0, 4)}\u2026${address.slice(-4)}`;
 }
 
+/** Stand-in for a URL that cannot be parsed, and so cannot be safely trimmed. */
+const INVALID_URL_PLACEHOLDER = "[invalid-url]";
+
+/**
+ * Reduce a URL to scheme, host and port for logs, errors and alerts (#1074).
+ *
+ * RPC providers commonly embed the API key in the path, the query string or
+ * the userinfo, so none of those are kept. Unparseable input is replaced
+ * entirely, because there is no telling which part of it is the secret.
+ */
+export function redactUrl(url: string): string {
+  try {
+    const { protocol, host } = new URL(url);
+    return host ? `${protocol}//${host}` : INVALID_URL_PLACEHOLDER;
+  } catch {
+    return INVALID_URL_PLACEHOLDER;
+  }
+}
+
+/**
+ * Apply `redactUrl` to every URL inside free text, e.g. a transport error
+ * message that quotes the endpoint it failed to reach (#1074).
+ */
+export function redactUrlsInText(text: string): string {
+  return text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (match) => {
+    const punctuation = /[),.;:\]]+$/.exec(match)?.[0] ?? "";
+    return redactUrl(match.slice(0, match.length - punctuation.length)) + punctuation;
+  });
+}
+
 /** Max characters of an untrusted, unvalidated value kept in a log line. */
 const UNTRUSTED_LOG_PREFIX_LENGTH = 8;
 

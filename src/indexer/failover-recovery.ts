@@ -10,6 +10,7 @@ import {
 } from "./ledger-range-tracker.js";
 import { FailureMonitor } from "./failure-monitor.js";
 import logger from "../utils/logger.js";
+import { redactUrl } from "../utils/log-redaction.js";
 
 /**
  * Retries an async operation with exponentially increasing delays.
@@ -76,7 +77,7 @@ export function logPollDiagnostics(
 
   logger.debug(
     `failover_recovery poll elapsedMs=${elapsedMs} payloadSizeBytes=${payloadSizeBytes}`,
-    { nodeUrl, elapsedMs, payloadSizeBytes },
+    { nodeUrl: redactUrl(nodeUrl), elapsedMs, payloadSizeBytes },
   );
 }
 
@@ -236,12 +237,12 @@ export async function recordNodeHealth(
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error("Failed to record node health", {
-      nodeUrl: status.nodeUrl,
+      nodeUrl: redactUrl(status.nodeUrl),
       error: errorMsg,
     });
     recordFailoverRecoveryFailure("health_record", {
       operation: "recordNodeHealth",
-      nodeUrl: status.nodeUrl,
+      nodeUrl: redactUrl(status.nodeUrl),
       error: errorMsg,
     });
     return false;
@@ -334,12 +335,12 @@ export async function recordNodeFailure(
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error("Failed to record node failure", {
-      nodeUrl,
+      nodeUrl: redactUrl(nodeUrl),
       error: errorMsg,
     });
     recordFailoverRecoveryFailure("node_failure", {
       operation: "recordNodeFailure",
-      nodeUrl,
+      nodeUrl: redactUrl(nodeUrl),
       error: errorMsg,
     });
     return null;
@@ -402,12 +403,12 @@ export async function recordNodeSuccess(
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error("Failed to record node success", {
-      nodeUrl,
+      nodeUrl: redactUrl(nodeUrl),
       error: errorMsg,
     });
     recordFailoverRecoveryFailure("health_record", {
       operation: "recordNodeSuccess",
-      nodeUrl,
+      nodeUrl: redactUrl(nodeUrl),
       error: errorMsg,
     });
     return null;
@@ -474,12 +475,12 @@ export async function failoverToNode(
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error("Failed to fail over to node", {
-      nodeUrl,
+      nodeUrl: redactUrl(nodeUrl),
       error: errorMsg,
     });
     recordFailoverRecoveryFailure("failover", {
       operation: "failoverToNode",
-      nodeUrl,
+      nodeUrl: redactUrl(nodeUrl),
       error: errorMsg,
     });
     return null;
@@ -987,7 +988,7 @@ export class FailoverRecoveryFailureMonitor extends FailureMonitor {
         {
           component: this.component,
           operation: details?.operation,
-          nodeUrl: details?.nodeUrl,
+          nodeUrl: details?.nodeUrl ? redactUrl(details.nodeUrl) : undefined,
         },
       );
     }
