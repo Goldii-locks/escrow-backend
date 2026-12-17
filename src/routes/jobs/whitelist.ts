@@ -14,11 +14,11 @@ import {
   whitelistParamsSchema,
   whitelistUpdateRequestSchema,
   logger,
-  NETWORK_PASSPHRASE,
   server,
   scValToNative,
   buildSimulationTx,
 } from "./shared.js";
+import { config } from "../../config.js";
 import { classifySimError } from "./errors.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
 import { getInclusionFee } from "../../utils/fee-helper.js";
@@ -239,7 +239,7 @@ router.post(
 
         const tx = new TransactionBuilder(account, {
           fee: await getInclusionFee(server),
-          networkPassphrase: NETWORK_PASSPHRASE,
+          networkPassphrase: config.networkPassphrase,
         })
           .addOperation(
             contract.call(

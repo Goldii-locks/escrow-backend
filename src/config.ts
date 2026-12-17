@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { StrKey } from "@stellar/stellar-sdk";
+import { isValidStellarAddress } from "./utils/stellar.js";
 
 // ---------------------------------------------------------------------------
 // Centralized numeric environment-variable parsing (#624)
@@ -121,8 +122,41 @@ export const config = {
   },
 
   // RPC / Stellar
+  // The only reads of SOROBAN_RPC_URL and SOROBAN_NETWORK_PASSPHRASE (#1076):
+  // the startup network check and every transaction builder share these values.
+  get sorobanRpcUrl(): string {
+    return process.env.SOROBAN_RPC_URL || "https://soroban-testnet.stellar.org";
+  },
+  get networkPassphrase(): string {
+    return (
+      process.env.SOROBAN_NETWORK_PASSPHRASE ||
+      "Test SDF Network ; September 2015"
+    );
+  },
   get rpcTimeoutMs(): number {
     return readIntEnv("RPC_TIMEOUT_MS", 10000, 1);
+  },
+  /** Source account for read-only simulations; all-zero account when unset (#1080). */
+  get simulationSource(): string {
+    const raw = (process.env.SIMULATION_SOURCE || "").trim();
+    if (raw === "") {
+      return "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+    }
+    if (!isValidStellarAddress(raw)) {
+      throw new Error(
+        `Invalid environment variable SIMULATION_SOURCE=${JSON.stringify(raw)}: ` +
+          `expected a Stellar account address (G...)`,
+      );
+    }
+    return raw;
+  },
+
+  // Token metadata cache TTLs in seconds (#1077)
+  get tokenMetadataCacheTtlS(): number {
+    return readIntEnv("TOKEN_METADATA_CACHE_TTL_SECONDS", 86400, 60);
+  },
+  get tokenMetadataFailureTtlS(): number {
+    return readIntEnv("TOKEN_METADATA_FAILURE_TTL_SECONDS", 60, 1);
   },
 
   // Route cache TTLs (seconds)
@@ -353,7 +387,7 @@ export function registerRouteRateLimitEnv(
   routeRateLimitEnvs.set(prefix, { defaultMax, defaultWindowMs });
 }
 
-/** Throw at startup when any numeric env var is invalid, naming the variable. */
+/** Throw at startup when any validated env var is invalid, naming the variable. */
 export function validateConfigAtStartup(): void {
   // Accessing each property invokes its getter, which throws on invalid input.
   for (const key of Object.keys(config) as Array<keyof typeof config>) {

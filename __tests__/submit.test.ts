@@ -983,8 +983,8 @@ const mockIsValidEd25519 = MockStrKey.isValidEd25519PublicKey as ReturnType<type
 
 // A realistic-looking but invalid Stellar address (wrong checksum / structure)
 const INVALID_ADDRESS = "GBADADDRESS_NOT_VALID_STELLAR_PUBLIC_KEY_FORMAT_123456789012";
-// A valid-length G... address that the SDK would accept
-const VALID_ADDRESS = "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN";
+// A real, checksum-valid G... address (validation is no longer SDK-mock dependent)
+const VALID_ADDRESS = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
 
 describe("POST /api/jobs/submit – sourceAddress validation", () => {
   beforeEach(() => {

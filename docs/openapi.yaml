@@ -1533,7 +1533,9 @@ paths:
                         type: string
                       symbol:
                         type: string
-                        description: Empty when the contract has no symbol().
+                        description: >
+                          Raw symbol() reported by the contract, not verified.
+                          Empty when the contract has no symbol().
                       name:
                         type: string
                       decimals:
@@ -1542,7 +1544,15 @@ paths:
                         maximum: 18
                       label:
                         type: string
-                        description: Human-readable display label for the symbol.
+                        description: >
+                          Display label keyed by contract ID. "Unknown Stellar
+                          Token" for contracts that are not verified, whatever
+                          their symbol.
+                      verified:
+                        type: boolean
+                        description: >
+                          True only when the contract ID is a known token on the
+                          configured network.
         '400':
           description: Invalid contract id
         '404':

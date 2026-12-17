@@ -17,7 +17,6 @@ import { sendError, sendSuccess } from "../utils/api-response.js";
 import { isValidStellarContractId } from "../utils/stellar.js";
 import {
   server,
-  NETWORK_PASSPHRASE,
   simulationSource,
   classifySimError,
   SimError,
@@ -149,7 +148,7 @@ router.get(
           const account = simulationSource();
           const tx = new TransactionBuilder(account, {
             fee: await getInclusionFee(server),
-            networkPassphrase: NETWORK_PASSPHRASE,
+            networkPassphrase: config.networkPassphrase,
           })
             .addOperation(
               contract.call(
@@ -220,7 +219,7 @@ router.get(
           const account = simulationSource();
           const tx = new TransactionBuilder(account, {
             fee: await getInclusionFee(server),
-            networkPassphrase: NETWORK_PASSPHRASE,
+            networkPassphrase: config.networkPassphrase,
           })
             .addOperation(contract.call("get_job"))
             .setTimeout(30)

@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_TOKEN_DECIMALS,
   DEFAULT_TOKEN_LABEL,
+  getTickerLabel,
   getTokenLabel,
   isKnownTokenSymbol,
   resolveTokenMetadata,
@@ -339,7 +340,7 @@ export function resolveAssetTicker(rawTicker?: string | null): TickerResolution 
       config: {
         ticker,
         decimals: DEFAULT_TOKEN_DECIMALS,
-        label: getTokenLabel(ticker),
+        label: getTickerLabel(ticker),
       },
     };
   }
@@ -369,7 +370,7 @@ export async function resolveAssetForToken(
     config: {
       ticker,
       decimals: metadata.decimals,
-      label: metadata.name || getTokenLabel(ticker),
+      label: metadata.name || getTokenLabel(metadata.address),
     },
   };
 }

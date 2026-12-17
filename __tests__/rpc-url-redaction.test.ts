@@ -11,7 +11,8 @@ process.env.SOROBAN_RPC_URL = SECRET_RPC_URL;
 
 const { main } = await import("../src/index.js");
 const { assertRpcNetworkMatches } = await import("../src/routes/jobs/shared.js");
-const { server, NETWORK_PASSPHRASE } = await import("../src/utils/soroban-call.js");
+const { server } = await import("../src/utils/soroban-call.js");
+const { config } = await import("../src/config.js");
 const { default: logger } = await import("../src/utils/logger.js");
 const { redactUrl, redactUrlsInText } = await import("../src/utils/log-redaction.js");
 const { buildOpsAlertPayload, resetOpsAlertState, setOpsAlertTransport } = await import(
@@ -107,7 +108,7 @@ describe("RPC URL secrets in logs and alerts (#1074)", () => {
     jest
       .spyOn(server, "getNetwork")
       .mockResolvedValue({
-        passphrase: process.env.SOROBAN_NETWORK_PASSPHRASE || NETWORK_PASSPHRASE,
+        passphrase: process.env.SOROBAN_NETWORK_PASSPHRASE || config.networkPassphrase,
       } as Awaited<ReturnType<typeof server.getNetwork>>);
 
     await assertRpcNetworkMatches();

@@ -56,9 +56,6 @@ import { captureError } from "../utils/error-reporting.js";
 import { sendOpsAlert } from "../utils/ops-alerts.js";
 import { stringifyWithBigInt } from "../utils/safe-json.js";
 
-const RPC_URL =
-  process.env.SOROBAN_RPC_URL || "https://soroban-testnet.stellar.org";
-
 // ---------------------------------------------------------------------------
 // RPC exponential backoff retry (#249)
 // ---------------------------------------------------------------------------
@@ -88,7 +85,7 @@ const RPC_URLS = (process.env.SOROBAN_RPC_URLS || "")
   .split(",")
   .map((url) => url.trim())
   .filter(Boolean);
-if (RPC_URLS.length === 0) RPC_URLS.push(RPC_URL);
+if (RPC_URLS.length === 0) RPC_URLS.push(config.sorobanRpcUrl);
 const FAILOVER_ENABLED = RPC_URLS.length > 1;
 
 let activeNodeUrl = RPC_URLS[0];

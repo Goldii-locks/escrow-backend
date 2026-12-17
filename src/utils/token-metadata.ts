@@ -56,9 +56,10 @@ export const MAX_TOKEN_DECIMALS = 18;
 export const DEFAULT_TOKEN_LABEL = "Unknown Stellar Token";
 
 /**
- * The one static asset table left in `src/`: display labels for well-known
- * tickers. It carries **no** precision — decimals always come from the token
- * contract.
+ * Display labels for well-known tickers. It carries **no** precision —
+ * decimals always come from the token contract. A ticker alone proves nothing
+ * about a contract: anyone can deploy a token whose `symbol()` is "USDC", so
+ * labels for a contract go through `getTokenLabel` (#1079).
  */
 export const TOKEN_LABEL_OVERRIDES: Readonly<Record<string, string>> =
   Object.freeze({
@@ -74,10 +75,50 @@ export const TOKEN_LABEL_OVERRIDES: Readonly<Record<string, string>> =
 const STELLAR_ASSET_CODE = /^[A-Za-z0-9]{1,12}$/;
 
 /**
- * Display label for a ticker symbol. Falls back to `DEFAULT_TOKEN_LABEL` for
- * symbols that are not in the override table.
+ * Verified token contracts: network passphrase -> contract ID -> ticker
+ * (#1079). Each ID is the Stellar Asset Contract of the issuer's classic
+ * asset, which is derived from the asset and the network; token-metadata.test.ts
+ * re-derives every entry from Circle's published issuers.
  */
-export function getTokenLabel(symbol?: string | null): string {
+export const KNOWN_TOKEN_CONTRACTS: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = Object.freeze({
+  "Test SDF Network ; September 2015": Object.freeze({
+    CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA: "USDC",
+  }),
+  "Public Global Stellar Network ; September 2015": Object.freeze({
+    CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75: "USDC",
+  }),
+});
+
+/** Ticker of a verified contract on the configured network, else `undefined`. */
+function knownTokenSymbol(contractId: string): string | undefined {
+  const contracts = KNOWN_TOKEN_CONTRACTS[config.networkPassphrase];
+  if (!contracts || !Object.prototype.hasOwnProperty.call(contracts, contractId)) {
+    return undefined;
+  }
+  return contracts[contractId];
+}
+
+/** Whether a contract is a verified token on the configured network. */
+export function isVerifiedToken(contractId: string): boolean {
+  return knownTokenSymbol(contractId) !== undefined;
+}
+
+/**
+ * Display label for a token contract. Only verified contract IDs get a
+ * friendly label; every other contract gets `DEFAULT_TOKEN_LABEL`, whatever
+ * its `symbol()` claims.
+ */
+export function getTokenLabel(contractId: string): string {
+  return getTickerLabel(knownTokenSymbol(contractId));
+}
+
+/**
+ * Display label for a bare ticker, for callers that have no contract. Never
+ * use it to label a contract from its own `symbol()`.
+ */
+export function getTickerLabel(symbol?: string | null): string {
   const key = normalizeTokenSymbol(symbol);
   if (!key) return DEFAULT_TOKEN_LABEL;
   return TOKEN_LABEL_OVERRIDES[key] ?? DEFAULT_TOKEN_LABEL;
@@ -159,26 +200,20 @@ export function setTokenMetadataSimulatorForTests(
 // ---------------------------------------------------------------------------
 
 /**
- * Token metadata is immutable, so it is cached for a long time. The TTL can
- * be tuned with `TOKEN_METADATA_CACHE_TTL_SECONDS`.
+ * Token metadata is immutable, so it is cached for a long time. Every write
+ * passes `config.tokenMetadataCacheTtlS` as its TTL (#1077).
  */
-const CACHE_TTL_SECONDS = Math.max(
-  60,
-  parseInt(process.env.TOKEN_METADATA_CACHE_TTL_SECONDS || "86400", 10) || 86400,
-);
-
-/** Failed resolutions are cached briefly so a broken token cannot hammer the RPC. */
-const FAILURE_CACHE_TTL_SECONDS = 60;
-
 const metadataCache = new NodeCache({
-  stdTTL: CACHE_TTL_SECONDS,
   checkperiod: 600,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
 });
 
+/**
+ * Failed resolutions are cached briefly so a broken token cannot hammer the
+ * RPC. Every write passes `config.tokenMetadataFailureTtlS` as its TTL.
+ */
 const failureCache = new NodeCache({
-  stdTTL: FAILURE_CACHE_TTL_SECONDS,
   checkperiod: 60,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -266,7 +301,7 @@ function normalizeText(value: unknown): string {
  *
  * The three SEP-41 view calls are simulated in parallel; `decimals()` is
  * mandatory (an unusable precision would silently mis-format amounts), while
- * a missing `symbol()`/`name()` degrades to the display-label override.
+ * a missing `name()` degrades to the contract's display label.
  *
  * Results are cached for a long time, so repeated lookups for the same token
  * cost a single RPC round trip.
@@ -304,7 +339,7 @@ export async function resolveTokenMetadata(
         ? decimalsResult.reason.message
         : String(decimalsResult.reason);
     const message = `failed to resolve token decimals for ${address}: ${reason}`;
-    safeCacheSet(failureCache, address, message);
+    safeCacheSet(failureCache, address, message, config.tokenMetadataFailureTtlS);
     throw new TokenMetadataError(message);
   }
 
@@ -320,10 +355,10 @@ export async function resolveTokenMetadata(
     address,
     symbol,
     decimals,
-    name: name || getTokenLabel(symbol),
+    name: name || getTokenLabel(address),
   };
 
-  safeCacheSet(metadataCache, address, metadata);
+  safeCacheSet(metadataCache, address, metadata, config.tokenMetadataCacheTtlS);
   return metadata;
 }
 

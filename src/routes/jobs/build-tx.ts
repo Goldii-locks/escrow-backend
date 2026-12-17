@@ -12,9 +12,9 @@ import {
   buildTxBodySchema,
   logger,
   randomUUID,
-  NETWORK_PASSPHRASE,
   server,
 } from "./shared.js";
+import { config } from "../../config.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
 import { getInclusionFee } from "../../utils/fee-helper.js";
 
@@ -202,7 +202,7 @@ router.post(
 
           const tx = new TransactionBuilder(account, {
             fee: inclusionFee,
-            networkPassphrase: NETWORK_PASSPHRASE,
+            networkPassphrase: config.networkPassphrase,
           })
             .addOperation(contract.call(method, ...scArgs))
             .setTimeout(UNSIGNED_TX_TIMEOUT_S)

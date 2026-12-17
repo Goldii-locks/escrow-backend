@@ -7,6 +7,7 @@ import { contractIdSchema } from "../schemas/jobs.js";
 import {
   resolveTokenMetadata,
   getTokenLabel,
+  isVerifiedToken,
   TokenMetadataError,
 } from "../utils/token-metadata.js";
 import { sendError, sendSuccess } from "../utils/api-response.js";
@@ -38,7 +39,10 @@ router.get(
         symbol: metadata.symbol,
         name: metadata.name,
         decimals: metadata.decimals,
-        label: getTokenLabel(metadata.symbol),
+        // symbol/name are whatever the contract claims; label and verified
+        // depend only on the contract ID (#1079).
+        label: getTokenLabel(contractId),
+        verified: isVerifiedToken(contractId),
       });
     } catch (err: unknown) {
       if (err instanceof TokenMetadataError) {
