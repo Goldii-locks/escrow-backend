@@ -122,7 +122,10 @@ afterAll(() => {
 async function expectJob(funded: boolean): Promise<void> {
   const { status, body } = await api("GET", `/api/jobs/${state.contractId}`);
   expect(status).toBe(200);
-  expect(body).toEqual({
+  // toMatchObject: the response also carries per-milestone fields (specHash,
+  // releasedAmount, deliverable, ...) and autoReleaseSeconds that this test does
+  // not pin down.
+  expect(body).toMatchObject({
     success: true,
     data: {
       id: state.contractId,
@@ -388,8 +391,8 @@ async function expectIndexedEvent(
       const { status, body } = await api("GET", `/api/jobs/${contractId}/history?limit=100`);
       if (status !== 200) return undefined;
       return body.data.events.find(
-        (e: { event_type: string; txHash: string | null }) =>
-          e.event_type === eventType && e.txHash === txHash,
+        (e: { eventType: string; txHash: string | null }) =>
+          e.eventType === eventType && e.txHash === txHash,
       );
     },
     60_000,
