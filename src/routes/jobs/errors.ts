@@ -101,3 +101,36 @@ export function classifySubmitError(rawError: string): Classified {
   return { status: 500, message: "Internal server error" };
 }
 
+/**
+ * Result code of a decoded `TransactionResult` in the network's usual
+ * spelling: the SDK's `txBadSeq` variant becomes `tx_bad_seq`.
+ */
+function txResultCode(type: unknown): string | undefined {
+  if (typeof type !== "string" || !/^tx[A-Z]/.test(type)) return undefined;
+  return type.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+}
+
+/**
+ * Classify the `errorResult` of an RPC submission that resolved with
+ * `status: "ERROR"` (#1090). The network answered, so a result that matches no
+ * specific mapping is a 422 rejection, never a 500.
+ */
+export function classifyRejectedSubmit(
+  errorResult: unknown,
+): Classified & { errorCode?: string } {
+  const result = (errorResult as { result?: { type?: unknown } } | null | undefined)?.result;
+  const errorCode = txResultCode(result?.type);
+  // Match on the result only: digits in sibling fields such as the fee
+  // charged could otherwise be mistaken for a 401 or 404.
+  const detail =
+    typeof errorResult === "string"
+      ? errorResult
+      : `${errorCode ?? ""} ${JSON.stringify(result ?? null)}`;
+  const classified = classifySubmitError(detail);
+  return {
+    ...(classified.status === 500
+      ? { status: 422, message: "Transaction rejected by network" }
+      : classified),
+    ...(errorCode !== undefined && { errorCode }),
+  };
+}

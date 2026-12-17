@@ -227,6 +227,7 @@ Submit a signed transaction to the Stellar network and return execution status.
 - **Auth**: None (Public)
 - **Rate Limit**: 5 requests / minute (`SUBMIT_RATE_MAX`)
 - **Body**: `{ signedXdr, sourceAddress? }`
+- **Errors**: `400` when `signedXdr` is not a decodable transaction. When the network rejects the transaction, `{ success: false, error, errorCode? }` where `errorCode` is the network result code (e.g. `tx_bad_seq`); rejections without a more specific status are `422 "Transaction rejected by network"`.
 
 #### GET /api/jobs/tx/:hash
 
@@ -234,7 +235,7 @@ Status of a transaction submitted via `/api/jobs/submit`. A `PENDING` submit onl
 - **Auth**: None (Public)
 - **Rate Limit**: 30 requests / minute (`JOB_CONTRACT_RATE_MAX`)
 - **Params**: `hash` (64 hex characters)
-- **Response**: `{ success: true, data: { status, ledger, createdAt, resultCode, error? } }` where `status` is `NOT_FOUND`, `SUCCESS` or `FAILED`; `error` is set only for `FAILED` (same messages as simulation errors, e.g. `Contract execution reverted (error code 3)`). Terminal states are cached for 60s; `NOT_FOUND` is never cached.
+- **Response**: `{ success: true, data: { status, ledger, createdAt, resultCode, error? } }` where `status` is `NOT_FOUND`, `SUCCESS` or `FAILED`; `error` is set only for `FAILED` (the contract error's message, e.g. `Escrow is already funded`; `Contract execution reverted (error code N)` for an unknown code; otherwise `Transaction failed on-chain`). Terminal states are cached for 60s; `NOT_FOUND` is never cached.
 
 ```js
 async function waitForTx(hash, { intervalMs = 2000, timeoutMs = 60000 } = {}) {

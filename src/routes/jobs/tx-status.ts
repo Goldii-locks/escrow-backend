@@ -1,5 +1,7 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
+import { StrKey } from "@stellar/stellar-sdk";
+import type { xdr } from "@stellar/stellar-sdk";
 import {
   jobContractRateLimit,
   jobContractSecurityHeaders,
@@ -11,6 +13,7 @@ import {
 import { classifySimError } from "./errors.js";
 import { txStatusCache } from "./caches.js";
 import { safeCacheSet } from "../../utils/cache.js";
+import type { ContractType } from "../../utils/contract-errors.js";
 
 const router = Router();
 
@@ -25,19 +28,49 @@ export interface TxStatusPayload {
   error?: string;
 }
 
-/**
- * First contract error code (`{ type: "sceContract", contractCode }`) found
- * anywhere in a failed transaction's decoded diagnostic events.
- */
-function contractErrorCode(value: unknown, depth = 0): number | undefined {
-  if (!value || typeof value !== "object" || depth > 12) return undefined;
-  const node = value as Record<string, unknown>;
-  if (node.type === "sceContract" && typeof node.contractCode === "number") {
-    return node.contractCode;
+/** Nesting limit when searching an event's values for an error. */
+const MAX_SCVAL_DEPTH = 12;
+
+/** First contract error code (`ScError.sceContract`) in an ScVal tree. */
+function scValErrorCode(value: xdr.ScVal, depth = 0): number | undefined {
+  if (depth > MAX_SCVAL_DEPTH) return undefined;
+  let children: xdr.ScVal[];
+  switch (value.type) {
+    case "scvError":
+      return value.error.type === "sceContract" ? value.error.contractCode : undefined;
+    case "scvVec":
+      children = value.vec ?? [];
+      break;
+    case "scvMap":
+      children = (value.map ?? []).flatMap((entry) => [entry.key, entry.val]);
+      break;
+    default:
+      return undefined;
   }
-  for (const child of Object.values(node)) {
-    const code = contractErrorCode(child, depth + 1);
+  for (const child of children) {
+    const code = scValErrorCode(child, depth + 1);
     if (code !== undefined) return code;
+  }
+  return undefined;
+}
+
+/**
+ * First contract error in a failed transaction's diagnostic events (#1088).
+ * Codes overlap between the escrow and factory contracts, so an error emitted
+ * by the configured factory is looked up in the factory's table.
+ */
+function contractError(
+  events: xdr.DiagnosticEvent[] = [],
+): { code: number; contractType: ContractType } | undefined {
+  for (const { event } of events) {
+    const { topics, data } = event.body.v0;
+    for (const value of [...topics, data]) {
+      const code = scValErrorCode(value);
+      if (code === undefined) continue;
+      const emitter = event.contractId && StrKey.encodeContract(event.contractId.value);
+      const isFactory = emitter !== null && emitter === process.env.FACTORY_CONTRACT_ID;
+      return { code, contractType: isFactory ? "factory" : "escrow" };
+    }
   }
   return undefined;
 }
@@ -79,7 +112,7 @@ router.get(
         ledger?: number;
         createdAt?: number;
         resultXdr?: { result?: { type?: string } };
-        diagnosticEventsXdr?: unknown[];
+        diagnosticEventsXdr?: xdr.DiagnosticEvent[];
       };
       const resultCode = found.resultXdr?.result?.type ?? null;
 
@@ -90,10 +123,10 @@ router.get(
         resultCode,
       };
       if (status === "FAILED") {
-        const code = contractErrorCode(found.diagnosticEventsXdr);
+        const failure = contractError(found.diagnosticEventsXdr);
         payload.error =
-          code !== undefined
-            ? classifySimError(`contract error #${code}`).message
+          failure !== undefined
+            ? classifySimError(`contract error #${failure.code}`, failure.contractType).message
             : "Transaction failed on-chain";
       }
 
