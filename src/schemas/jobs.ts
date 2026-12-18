@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { StrKey } from "@stellar/stellar-sdk";
 import { isValidStellarContractId, isValidStellarAddress } from "../utils/stellar.js";
+import { decodeWalletJobsCursor } from "../utils/wallet-cursor.js";
 
 // ---------------------------------------------------------------------------
 // Reusable field schemas
@@ -380,7 +381,7 @@ export const byWalletParamsSchema = z.object({
   address: stellarAddressSchema,
 });
 
-/** Query params: ?page=&limit= for GET /by-wallet/:address */
+/** Query params: ?page=&limit=&role=&state=&cursor=&q= for GET /by-wallet/:address */
 export const byWalletQuerySchema = z.object({
   page: z
     .union([z.string(), z.number()])
@@ -410,6 +411,19 @@ export const byWalletQuerySchema = z.object({
     .transform((v) => (typeof v === "number" ? v : parseInt(v, 10))),
   role: z.enum(["client", "freelancer", "arbiter"]).optional(),
   state: z.enum(["open", "closed"]).optional(),
+  cursor: z
+    .string()
+    .refine((v) => decodeWalletJobsCursor(v) !== null, {
+      message: "cursor must be a valid pagination cursor",
+    })
+    .optional(),
+  q: z
+    .string()
+    .transform((v) => v.trim())
+    .refine((v) => v.length >= 3 && v.length <= 56, {
+      message: "q must be between 3 and 56 characters",
+    })
+    .optional(),
 });
 
 /**

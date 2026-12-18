@@ -38,6 +38,7 @@ Express + TypeScript backend for the Soroban milestone escrow platform.
     - [GET /api/admin/indexer-status](#get-apiadminindexer-status)
     - [POST /api/admin/undecodable-events/retry](#post-apiadminundecodable-eventsretry)
     - [GET /api/admin/metrics](#get-apiadminmetrics)
+    - [GET /api/admin/overview](#get-apiadminoverview)
     - [GET /api/admin/jobs](#get-apiadminjobs)
     - [GET /api/admin/webhook-subscriptions](#get-apiadminwebhook-subscriptions)
     - [GET /api/admin/webhook-subscriptions/:id/deliveries](#get-apiadminwebhook-subscriptionsiddeliveries)
@@ -134,7 +135,7 @@ Get indexed jobs associated with a participant wallet address (as client, freela
 - **Auth**: None (Public read)
 - **Rate Limit**: 30 requests / minute (`BY_WALLET_RATE_LIMIT_MAX`)
 - **Params**: `address` (Stellar G... account address)
-- **Query**: `page` (default: 1), `limit` (default: 20, max: 100)
+- **Query**: `page` (default: 1), `limit` (default: 10, max: 100), `role` (`client` | `freelancer` | `arbiter`), `state` (`open` | `closed`), `cursor` (opaque base64 pagination cursor), `q` (3–56 char prefix search on contract ID or participant address)
 
 #### POST /api/jobs/create-job-draft
 
@@ -272,6 +273,12 @@ Snapshot of the indexer metrics collector.
 - **Auth**: Admin API Key
 - **Response**: `{ success: true, metrics }`; `500` if the metrics cannot be collected
 
+#### GET /api/admin/overview
+
+Platform activity overview with job counts by state (`open`, `closed`, `disputed`) and a 30-day UTC daily series of created jobs and funded/released volume per token, cached for 5 minutes (#1174). Also available without an admin key at `GET /api/stats/overview`.
+- **Auth**: Admin API Key (`GET /api/admin/overview`) / Public (`GET /api/stats/overview`)
+- **Response**: `{ success: true, data: { jobs: { open, closed, disputed }, days: [{ date, jobsCreated, funded, released }], updatedAt } }`
+
 #### GET /api/admin/jobs
 
 Monitored jobs with their participants, latest event and open-dispute flag, newest activity first (#961).
@@ -366,6 +373,27 @@ List the webhook subscriptions for a contract (#705). Query strings in webhook U
 - **Auth**: API Key
 - **Query**: `?contract_id=C...`
 - **Response**: `{ success: true, data: { subscriptions: [{ id, webhook_url, event_types, created_at }] } }`
+
+---
+
+### Arbiters API
+
+#### GET /api/arbiters
+
+Public arbiter directory with each arbiter's active job count, disputes raised, disputes resolved, splits, and last activity timestamp, ordered by `disputesResolved` descending then `address` ascending (#1175).
+- **Auth**: None (Public read)
+- **Rate Limit**: `BY_WALLET_RATE_LIMIT_MAX`
+- **Query**: `limit` (1–100, default 20), `cursor` (opaque pagination cursor)
+- **Response**: `{ success: true, data: { arbiters: [{ address, jobs, disputesRaised, disputesResolved, splits, lastActiveAt }], nextCursor } }`
+
+#### GET /api/arbiters/:address
+
+Dispute history, resolution outcomes, and summary counts for a single arbiter, newest first with cursor pagination (#1176). Unknown addresses return an empty list with HTTP `200`.
+- **Auth**: None (Public read)
+- **Rate Limit**: `BY_WALLET_RATE_LIMIT_MAX`
+- **Params**: `address` (Stellar G... account address)
+- **Query**: `limit` (1–100, default 20), `cursor` (opaque pagination cursor)
+- **Response**: `{ success: true, data: { address, summary: { disputes, open, released, refunded, split, escalated }, disputes: [{ contractId, milestoneIndex, raisedAt, resolvedAt, resolutionSeconds, outcome, evidenceCount, escalated }], nextCursor } }`
 
 ---
 

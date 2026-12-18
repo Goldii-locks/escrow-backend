@@ -20,6 +20,10 @@ import {
   type PlatformTotals,
 } from "./platform-stats.js";
 import { jobStateCache, invalidateJobState } from "./job-state-cache.js";
+import {
+  encodeWalletJobsCursor,
+  decodeWalletJobsCursor,
+} from "../utils/wallet-cursor.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2302,11 +2306,29 @@ export interface PaginatedJobs {
   total: number;
   page: number;
   limit: number;
+  nextCursor: string | null;
 }
 
 export interface ByWalletFilters {
   role?: "client" | "freelancer" | "arbiter";
   state?: "open" | "closed";
+  q?: string;
+  cursor?: string;
+}
+
+/**
+ * Compute the exclusive upper bound for a binary prefix range scan
+ * (`col >= prefix AND col < upper`), allowing SQLite to use B-tree indexes
+ * with bound parameters (#1180).
+ */
+function prefixUpperBound(prefix: string): string | null {
+  for (let i = prefix.length - 1; i >= 0; i--) {
+    const code = prefix.charCodeAt(i);
+    if (code < 0xffff) {
+      return prefix.slice(0, i) + String.fromCharCode(code + 1);
+    }
+  }
+  return null;
 }
 
 /**
@@ -2347,6 +2369,82 @@ export function buildWalletJobsQuery(
   filters: ByWalletFilters = {},
 ): { ctes: string; params: Array<string | null> } {
   const { role = null, state = null } = filters;
+  const trimmedQ = typeof filters.q === "string" && filters.q.trim().length > 0
+    ? filters.q.trim()
+    : null;
+
+  if (trimmedQ !== null) {
+    const upper = prefixUpperBound(trimmedQ);
+    const contractRange =
+      upper !== null
+        ? "contract_id >= ? AND contract_id < ?"
+        : "contract_id >= ?";
+    const addressRange =
+      upper !== null
+        ? "address >= ? AND address < ?"
+        : "address >= ?";
+    const qParams: string[] =
+      upper !== null
+        ? [trimmedQ, upper, trimmedQ, upper]
+        : [trimmedQ, trimmedQ];
+
+    const ctes = `WITH wallet_contracts AS (
+       SELECT
+         contract_id,
+         CASE
+           WHEN MAX(role = 'client') = 1 THEN 'client'
+           WHEN MAX(role = 'freelancer') = 1 THEN 'freelancer'
+           WHEN MAX(role = 'arbiter') = 1 THEN 'arbiter'
+           ELSE 'unknown'
+         END AS role
+       FROM job_participants
+       WHERE address = ?
+       GROUP BY contract_id
+     ),
+     q_matches AS (
+       SELECT contract_id
+       FROM job_participants
+       WHERE ${contractRange}
+       UNION
+       SELECT contract_id
+       FROM job_participants
+       WHERE ${addressRange}
+     ),
+     scoped_contracts AS (
+       SELECT wc.contract_id, wc.role
+       FROM wallet_contracts wc
+       JOIN q_matches qm ON qm.contract_id = wc.contract_id
+     ),
+     ranked_events AS (
+       SELECT
+         e.contract_id,
+         e.event_type,
+         e.ledger_sequence,
+         e.timestamp,
+         e.data_json,
+         ROW_NUMBER() OVER (
+           PARTITION BY e.contract_id
+           ORDER BY e.ledger_sequence DESC, e.id DESC
+         ) AS rn_desc,
+         ROW_NUMBER() OVER (
+           PARTITION BY e.contract_id
+           ORDER BY e.ledger_sequence ASC, e.id ASC
+         ) AS rn_asc
+       FROM events e
+       JOIN scoped_contracts wc ON wc.contract_id = e.contract_id
+     ),
+     filtered_contracts AS (
+       SELECT wc.contract_id, wc.role
+       FROM scoped_contracts wc
+       JOIN ranked_events l ON l.contract_id = wc.contract_id AND l.rn_desc = 1
+       WHERE (? IS NULL OR wc.role = ?)
+         AND (? IS NULL
+              OR (? = 'closed' AND l.event_type IN (${TERMINAL_EVENT_SQL}))
+              OR (? = 'open' AND l.event_type NOT IN (${TERMINAL_EVENT_SQL})))
+     )`;
+    return { ctes, params: [address, ...qParams, role, role, state, state, state] };
+  }
+
   const ctes = `WITH wallet_contracts AS (
        SELECT
          contract_id,
@@ -2425,8 +2523,15 @@ export async function getJobsByWallet(
 ): Promise<PaginatedJobs> {
   const safePage = Math.max(1, page);
   const safeLimit = Math.max(1, limit);
-  const { role = null, state = null } = filters;
-  const cacheKey = `${address.trim().toLowerCase()}::${safePage}::${safeLimit}::${role ?? ""}::${state ?? ""}`;
+  const { role = null, state = null, cursor = null } = filters;
+  const trimmedQ = typeof filters.q === "string" && filters.q.trim().length > 0
+    ? filters.q.trim()
+    : null;
+  const decodedCursor = cursor ? decodeWalletJobsCursor(cursor) : null;
+  if (cursor && !decodedCursor) {
+    throw new Error("Invalid pagination cursor");
+  }
+  const cacheKey = `${address.trim().toLowerCase()}::${safePage}::${safeLimit}::${role ?? ""}::${state ?? ""}::${trimmedQ ?? ""}::${cursor ?? ""}`;
 
   const cachedResult = jobsByWalletCache.get<PaginatedJobs>(cacheKey);
   if (cachedResult !== undefined) {
@@ -2443,7 +2548,7 @@ export async function getJobsByWallet(
     const offset = (safePage - 1) * safeLimit;
     const { ctes: walletCtes, params: filterParams } = buildWalletJobsQuery(
       address,
-      filters,
+      { role: role ?? undefined, state: state ?? undefined, q: trimmedQ ?? undefined },
     );
 
     const countRow = db
@@ -2452,37 +2557,73 @@ export async function getJobsByWallet(
 
     const total = countRow?.cnt ?? 0;
 
-    const rows = db
-      .prepare(
-        `${walletCtes}
-         SELECT
-           fc.contract_id,
-           fc.role,
-           l.event_type      AS latest_event_type,
-           l.ledger_sequence AS latest_ledger,
-           l.timestamp       AS latest_timestamp,
-           -- milestone_count comes from job_summary if available, falling back
-           -- to the latest get_job snapshot, and then to init_data (#889).
-           i.data_json       AS init_data,
-           js.milestone_count AS summary_milestone_count
-         FROM filtered_contracts fc
-         JOIN ranked_events l ON l.contract_id = fc.contract_id AND l.rn_desc = 1
-         LEFT JOIN ranked_events i ON i.contract_id = fc.contract_id AND i.rn_asc = 1
-         LEFT JOIN job_summary js ON js.contract_id = fc.contract_id
-         ORDER BY l.ledger_sequence DESC, fc.contract_id ASC
-         LIMIT ? OFFSET ?`
-      )
-      .all(...filterParams, safeLimit, offset) as Array<{
-        contract_id: string;
-        latest_event_type: string;
-        latest_ledger: number;
-        latest_timestamp: number;
-        role: "client" | "freelancer" | "arbiter" | "unknown";
-        init_data: string | null;
-        summary_milestone_count?: number | null;
-      }>;
+    type WalletJobRow = {
+      contract_id: string;
+      latest_event_type: string;
+      latest_ledger: number;
+      latest_timestamp: number;
+      role: "client" | "freelancer" | "arbiter" | "unknown";
+      init_data: string | null;
+      summary_milestone_count?: number | null;
+    };
 
-    const jobs: JobSummary[] = rows.map((row) => {
+    const rows = (
+      decodedCursor !== null
+        ? db
+            .prepare(
+              `${walletCtes}
+               SELECT
+                 fc.contract_id,
+                 fc.role,
+                 l.event_type      AS latest_event_type,
+                 l.ledger_sequence AS latest_ledger,
+                 l.timestamp       AS latest_timestamp,
+                 -- milestone_count comes from job_summary if available, falling back
+                 -- to the latest get_job snapshot, and then to init_data (#889).
+                 i.data_json       AS init_data,
+                 js.milestone_count AS summary_milestone_count
+               FROM filtered_contracts fc
+               JOIN ranked_events l ON l.contract_id = fc.contract_id AND l.rn_desc = 1
+               LEFT JOIN ranked_events i ON i.contract_id = fc.contract_id AND i.rn_asc = 1
+               LEFT JOIN job_summary js ON js.contract_id = fc.contract_id
+               WHERE (l.ledger_sequence < ? OR (l.ledger_sequence = ? AND fc.contract_id > ?))
+               ORDER BY l.ledger_sequence DESC, fc.contract_id ASC
+               LIMIT ?`,
+            )
+            .all(
+              ...filterParams,
+              decodedCursor.latestLedger,
+              decodedCursor.latestLedger,
+              decodedCursor.contractId,
+              safeLimit + 1,
+            )
+        : db
+            .prepare(
+              `${walletCtes}
+               SELECT
+                 fc.contract_id,
+                 fc.role,
+                 l.event_type      AS latest_event_type,
+                 l.ledger_sequence AS latest_ledger,
+                 l.timestamp       AS latest_timestamp,
+                 -- milestone_count comes from job_summary if available, falling back
+                 -- to the latest get_job snapshot, and then to init_data (#889).
+                 i.data_json       AS init_data,
+                 js.milestone_count AS summary_milestone_count
+               FROM filtered_contracts fc
+               JOIN ranked_events l ON l.contract_id = fc.contract_id AND l.rn_desc = 1
+               LEFT JOIN ranked_events i ON i.contract_id = fc.contract_id AND i.rn_asc = 1
+               LEFT JOIN job_summary js ON js.contract_id = fc.contract_id
+               ORDER BY l.ledger_sequence DESC, fc.contract_id ASC
+               LIMIT ? OFFSET ?`,
+            )
+            .all(...filterParams, safeLimit + 1, offset)
+    ) as WalletJobRow[];
+
+    const hasMore = rows.length > safeLimit;
+    const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+
+    const jobs: JobSummary[] = pageRows.map((row) => {
       let milestoneCount = 0;
 
       // 1. Check job-state cache (Option B: latest get_job snapshot if present)
@@ -2543,7 +2684,21 @@ export async function getJobsByWallet(
       };
     });
 
-    const result = { jobs, total, page: safePage, limit: safeLimit };
+    const nextCursor =
+      hasMore && jobs.length > 0
+        ? encodeWalletJobsCursor(
+            jobs[jobs.length - 1].latest_ledger,
+            jobs[jobs.length - 1].contract_id,
+          )
+        : null;
+
+    const result: PaginatedJobs = {
+      jobs,
+      total,
+      page: safePage,
+      limit: safeLimit,
+      nextCursor,
+    };
     safeCacheSet(jobsByWalletCache, cacheKey, result);
     return result;
   })();
@@ -3158,6 +3313,276 @@ export function getPlatformStats(nowMs = Date.now()): PlatformStats {
 
 export function resetPlatformStatsCache(): void {
   platformStatsCache = null;
+}
+
+// ---------------------------------------------------------------------------
+// Admin overview: job state counts + 30-day daily volume series (#1174)
+// ---------------------------------------------------------------------------
+
+interface AdminOverviewDay {
+  /** UTC calendar date in YYYY-MM-DD format. */
+  date: string;
+  jobsCreated: number;
+  funded: Record<string, string>;
+  released: Record<string, string>;
+}
+
+export interface AdminOverview {
+  jobs: {
+    open: number;
+    closed: number;
+    disputed: number;
+  };
+  days: AdminOverviewDay[];
+  updatedAt: string;
+}
+
+const ADMIN_OVERVIEW_DAYS = 30;
+const ADMIN_OVERVIEW_DAY_SECONDS = 86_400;
+const ADMIN_OVERVIEW_CACHE_TTL_MS = 5 * 60_000;
+
+const OVERVIEW_CREATED_TYPES = new Set(["init", "initialized"]);
+const OVERVIEW_FUNDED_TYPES = new Set(["fund", "msfund"]);
+const OVERVIEW_RELEASED_TYPES = new Set(["approve", "claim"]);
+
+let adminOverviewCache: { value: AdminOverview; cachedAt: number; expiresAt: number } | null = null;
+
+export function resetAdminOverviewCache(): void {
+  adminOverviewCache = null;
+}
+
+/**
+ * Shared SQL queries and bind parameters for `getAdminOverview` (#1174).
+ * Exported so EXPLAIN QUERY PLAN assertions verify the real statements.
+ */
+export function buildAdminOverviewQueries(
+  now: Date | number = Date.now(),
+  factoryId: string | null = process.env.FACTORY_CONTRACT_ID || null,
+): {
+  windowStartSec: number;
+  windowEndSec: number;
+  jobStatesSql: string;
+  jobStatesParams: Array<string | null>;
+  openDisputesSql: string;
+  openDisputesParams: Array<string | null>;
+  dailyEventsSql: string;
+  dailyEventsParams: number[];
+  contractTokenSql: string;
+} {
+  const nowMs = now instanceof Date ? now.getTime() : now;
+  const nowSec = Math.floor(nowMs / 1000);
+  const todayStartSec =
+    Math.floor(nowSec / ADMIN_OVERVIEW_DAY_SECONDS) * ADMIN_OVERVIEW_DAY_SECONDS;
+  const windowStartSec =
+    todayStartSec - (ADMIN_OVERVIEW_DAYS - 1) * ADMIN_OVERVIEW_DAY_SECONDS;
+  const windowEndSec = todayStartSec + ADMIN_OVERVIEW_DAY_SECONDS;
+
+  const jobStatesSql = `WITH latest_ledger AS (
+      SELECT contract_id, MAX(ledger_sequence) AS max_ledger
+      FROM events
+      GROUP BY contract_id
+    ),
+    latest_row AS (
+      SELECT e.contract_id, MAX(e.id) AS max_id
+      FROM latest_ledger ll
+      JOIN events e
+        ON e.contract_id = ll.contract_id
+       AND e.ledger_sequence = ll.max_ledger
+      GROUP BY e.contract_id
+    )
+    SELECT
+      COALESCE(SUM(CASE WHEN e.event_type IN (${TERMINAL_EVENT_SQL}) THEN 1 ELSE 0 END), 0) AS closed,
+      COALESCE(SUM(CASE WHEN e.event_type NOT IN (${TERMINAL_EVENT_SQL}) THEN 1 ELSE 0 END), 0) AS open
+    FROM latest_row lr
+    JOIN events e ON e.id = lr.max_id
+    WHERE e.event_type != 'created'
+      AND (? IS NULL OR e.contract_id != ?)`;
+
+  const openDisputesSql = `WITH dispute_marks AS (
+      SELECT
+        contract_id,
+        COALESCE(CAST(json_extract(data_json, '$.milestone_index') AS TEXT), '') AS milestone_key,
+        event_type,
+        ROW_NUMBER() OVER (
+          PARTITION BY contract_id, COALESCE(CAST(json_extract(data_json, '$.milestone_index') AS TEXT), '')
+          ORDER BY ledger_sequence DESC, id DESC
+        ) AS rn
+      FROM events
+      WHERE event_type IN ('dispute', 'resolve', 'arbsplit', 'dispescal')
+        AND (? IS NULL OR contract_id != ?)
+    )
+    SELECT COUNT(DISTINCT contract_id) AS disputed
+    FROM dispute_marks
+    WHERE rn = 1 AND event_type = 'dispute'`;
+
+  const dailyEventsSql = `SELECT contract_id, event_type, timestamp, data_json
+    FROM events
+    WHERE event_type IN ('init', 'initialized', 'fund', 'msfund', 'approve', 'claim')
+      AND timestamp IS NOT NULL
+      AND timestamp >= ?
+      AND timestamp < ?`;
+
+  const contractTokenSql = `SELECT data_json
+    FROM events
+    WHERE contract_id = ?
+      AND event_type IN ('init', 'initialized', 'fund', 'msfund')
+      AND json_extract(data_json, '$.token') IS NOT NULL
+    ORDER BY ledger_sequence ASC, id ASC
+    LIMIT 1`;
+
+  return {
+    windowStartSec,
+    windowEndSec,
+    jobStatesSql,
+    jobStatesParams: [factoryId, factoryId],
+    openDisputesSql,
+    openDisputesParams: [factoryId, factoryId],
+    dailyEventsSql,
+    dailyEventsParams: [windowStartSec, windowEndSec],
+    contractTokenSql,
+  };
+}
+
+function parseOverviewAmount(data: Record<string, unknown>): bigint {
+  for (const key of ["amount", "total_amount", "amount_released", "value"]) {
+    const v = data[key];
+    if (typeof v === "string" && /^-?\d+$/.test(v.trim())) return BigInt(v.trim());
+    if (typeof v === "number" && Number.isInteger(v)) return BigInt(v);
+  }
+  return 0n;
+}
+
+function parseOverviewToken(data: Record<string, unknown> | null): string | null {
+  const token = data?.token;
+  return typeof token === "string" && token.length > 0 ? token : null;
+}
+
+/**
+ * Job counts by state (`open`, `closed`, `disputed`) plus a 30-day UTC daily
+ * series of created jobs and funded/released volume per token, cached for
+ * 5 minutes (#1174).
+ */
+export function getAdminOverview(now: Date | number = Date.now()): AdminOverview {
+  const nowMs = now instanceof Date ? now.getTime() : now;
+  if (
+    adminOverviewCache &&
+    nowMs >= adminOverviewCache.cachedAt &&
+    nowMs < adminOverviewCache.expiresAt
+  ) {
+    return adminOverviewCache.value;
+  }
+
+  const db = getDb();
+  const q = buildAdminOverviewQueries(nowMs);
+
+  const stateRow = db.prepare(q.jobStatesSql).get(...q.jobStatesParams) as
+    | { open: number; closed: number }
+    | undefined;
+  const disputeRow = db.prepare(q.openDisputesSql).get(...q.openDisputesParams) as
+    | { disputed: number }
+    | undefined;
+
+  const buckets: Array<{
+    date: string;
+    jobsCreated: number;
+    funded: Map<string, bigint>;
+    released: Map<string, bigint>;
+  }> = [];
+
+  for (let i = 0; i < ADMIN_OVERVIEW_DAYS; i++) {
+    const dayStartSec = q.windowStartSec + i * ADMIN_OVERVIEW_DAY_SECONDS;
+    buckets.push({
+      date: new Date(dayStartSec * 1000).toISOString().slice(0, 10),
+      jobsCreated: 0,
+      funded: new Map<string, bigint>(),
+      released: new Map<string, bigint>(),
+    });
+  }
+
+  const contractTokenStmt = db.prepare(q.contractTokenSql);
+  const tokenCache = new Map<string, string>();
+  const resolveToken = (contractId: string, data: Record<string, unknown>): string => {
+    const direct = parseOverviewToken(data);
+    if (direct) return direct;
+    const cached = tokenCache.get(contractId);
+    if (cached !== undefined) return cached;
+    const row = contractTokenStmt.get(contractId) as { data_json: string } | undefined;
+    let resolved = "unknown";
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.data_json) as Record<string, unknown>;
+        resolved = parseOverviewToken(parsed) ?? "unknown";
+      } catch {
+        resolved = "unknown";
+      }
+    }
+    tokenCache.set(contractId, resolved);
+    return resolved;
+  };
+
+  const eventRows = db.prepare(q.dailyEventsSql).all(...q.dailyEventsParams) as Array<{
+    contract_id: string;
+    event_type: string;
+    timestamp: number;
+    data_json: string;
+  }>;
+
+  for (const row of eventRows) {
+    const idx = Math.floor((row.timestamp - q.windowStartSec) / ADMIN_OVERVIEW_DAY_SECONDS);
+    if (idx < 0 || idx >= ADMIN_OVERVIEW_DAYS) continue;
+    const bucket = buckets[idx];
+    const type = row.event_type.toLowerCase();
+
+    if (OVERVIEW_CREATED_TYPES.has(type)) {
+      bucket.jobsCreated += 1;
+      continue;
+    }
+
+    let data: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(row.data_json);
+      if (parsed !== null && typeof parsed === "object") {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      data = null;
+    }
+    if (!data) continue;
+
+    const amount = parseOverviewAmount(data);
+    if (OVERVIEW_FUNDED_TYPES.has(type)) {
+      const token = resolveToken(row.contract_id, data);
+      bucket.funded.set(token, (bucket.funded.get(token) ?? 0n) + amount);
+    } else if (OVERVIEW_RELEASED_TYPES.has(type)) {
+      const token = resolveToken(row.contract_id, data);
+      bucket.released.set(token, (bucket.released.get(token) ?? 0n) + amount);
+    }
+  }
+
+  const mapToRecord = (m: Map<string, bigint>): Record<string, string> =>
+    Object.fromEntries([...m.entries()].map(([token, total]) => [token, total.toString()]));
+
+  const value: AdminOverview = {
+    jobs: {
+      open: stateRow?.open ?? 0,
+      closed: stateRow?.closed ?? 0,
+      disputed: disputeRow?.disputed ?? 0,
+    },
+    days: buckets.map((b) => ({
+      date: b.date,
+      jobsCreated: b.jobsCreated,
+      funded: mapToRecord(b.funded),
+      released: mapToRecord(b.released),
+    })),
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+
+  adminOverviewCache = {
+    value,
+    cachedAt: nowMs,
+    expiresAt: nowMs + ADMIN_OVERVIEW_CACHE_TTL_MS,
+  };
+  return value;
 }
 
 export interface AdminJobSummary {
