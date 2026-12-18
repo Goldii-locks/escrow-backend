@@ -13,7 +13,7 @@ import { isValidStellarContractId, isValidStellarAddress } from "../utils/stella
 export const contractIdSchema = z.unknown().superRefine((value, ctx) => {
   if (value === undefined || value === null) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       message: "contractId is required",
     });
     return;
@@ -21,7 +21,7 @@ export const contractIdSchema = z.unknown().superRefine((value, ctx) => {
 
   if (typeof value !== "string") {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       message: "contractId must be a valid Stellar contract address (C...)",
     });
     return;
@@ -29,7 +29,7 @@ export const contractIdSchema = z.unknown().superRefine((value, ctx) => {
 
   if (!isValidStellarContractId(value)) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: "custom",
       message: "contractId must be a valid Stellar contract address (C...)",
     });
   }
@@ -40,7 +40,7 @@ export const contractIdSchema = z.unknown().superRefine((value, ctx) => {
  * passes StrKey.isValidEd25519PublicKey.
  */
 export const stellarAddressSchema = z
-  .string({ required_error: "address is required" })
+  .string({ error: "address is required" })
   .refine((v) => StrKey.isValidEd25519PublicKey(v), {
     message: "address must be a valid Stellar account address (G…, 56 chars)",
   });
@@ -85,23 +85,23 @@ export function positiveAmountStringSchema(
     .unknown()
     .superRefine((value, ctx) => {
       if (value === undefined || value === null) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${field} is required` });
+        ctx.addIssue({ code: "custom", message: `${field} is required` });
         return;
       }
       if (typeof value !== "string") {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: `${field} must be a string of digits`,
         });
         return;
       }
       if (!DECIMAL_DIGITS.test(value) || BigInt(value) <= 0n) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: invalidMessage });
+        ctx.addIssue({ code: "custom", message: invalidMessage });
         return;
       }
       if (BigInt(value) > I128_MAX) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: `${field} must not exceed i128::MAX (${I128_MAX})`,
         });
       }
@@ -123,7 +123,7 @@ export const amountSchema = positiveAmountStringSchema(
  */
 const stellarAccountField = (field: string) =>
   z
-    .string({ required_error: `${field} is required` })
+    .string({ error: `${field} is required` })
     .refine(isValidStellarAddress, {
       message: `${field} must be a valid Stellar account address (G...)`,
     });
@@ -148,10 +148,14 @@ export const BUILD_TX_ALLOWED_METHODS = [
   "fund",
   "mark_delivered",
   "approve_milestone",
+  // Batch approval of several delivered milestones (escrow-frontend #899).
+  "approve_milestones",
   "approve_partial",
   "raise_dispute",
   "resolve_dispute",
   "claim_auto_release",
+  // Returns tokens sent to the escrow beyond what it owes (escrow-frontend #898).
+  "sweep_excess",
   "add_whitelisted_token",
   "remove_whitelisted_token",
   // Admin pause switch, called from the frontend admin page.
@@ -198,7 +202,7 @@ const buildTxU64ValueSchema = z.unknown().superRefine((value, ctx) => {
   } else if (BigInt(value) > U64_MAX) {
     message = `u64 value must not exceed u64::MAX (${U64_MAX})`;
   }
-  if (message) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+  if (message) ctx.addIssue({ code: "custom", message });
 });
 
 const buildTxU32ValueSchema = z
@@ -222,7 +226,40 @@ const sorobanSymbolSchema = z
   .string()
   .regex(/^[A-Za-z0-9_]{1,32}$/, { message: "must be a Soroban symbol (A-Z, a-z, 0-9, _; up to 32)" });
 
-export const buildTxArgSchema: z.ZodTypeAny = z.discriminatedUnion("type", [
+export const BUILD_TX_MAX_VEC_ITEMS = 100;
+export const BUILD_TX_MAX_STRUCT_FIELDS = 16;
+export const BUILD_TX_MAX_DEPTH = 4;
+
+/** Computes the nesting depth of a build-tx contract argument (#927). */
+export function getBuildTxArgDepth(arg: unknown): number {
+  if (!arg || typeof arg !== "object") return 0;
+  const typed = arg as { type?: unknown; value?: unknown };
+  if (typed.type === "vec" && Array.isArray(typed.value)) {
+    if (typed.value.length === 0) return 1;
+    let maxChild = 0;
+    for (const item of typed.value) {
+      maxChild = Math.max(maxChild, getBuildTxArgDepth(item));
+    }
+    return 1 + maxChild;
+  }
+  if (
+    typed.type === "struct" &&
+    typed.value &&
+    typeof typed.value === "object" &&
+    !Array.isArray(typed.value)
+  ) {
+    const values = Object.values(typed.value as Record<string, unknown>);
+    if (values.length === 0) return 1;
+    let maxChild = 0;
+    for (const item of values) {
+      maxChild = Math.max(maxChild, getBuildTxArgDepth(item));
+    }
+    return 1 + maxChild;
+  }
+  return 1;
+}
+
+const rawBuildTxArgSchema: z.ZodType = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("address"),
     value: z
@@ -245,7 +282,9 @@ export const buildTxArgSchema: z.ZodTypeAny = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("vec"),
-    value: z.array(z.lazy(() => buildTxArgSchema)),
+    value: z
+      .array(z.lazy(() => buildTxArgSchema))
+      .max(BUILD_TX_MAX_VEC_ITEMS, `vec cannot exceed ${BUILD_TX_MAX_VEC_ITEMS} items`),
   }),
   // A #[contracttype] struct, e.g. the escrow's EscrowSettings: field name ->
   // argument. Encoded as a map with symbol keys in sorted order.
@@ -255,11 +294,24 @@ export const buildTxArgSchema: z.ZodTypeAny = z.discriminatedUnion("type", [
       .record(sorobanSymbolSchema, z.lazy(() => buildTxArgSchema))
       .refine((fields) => Object.keys(fields).length > 0, {
         message: "struct needs at least one field",
+      })
+      .refine((fields) => Object.keys(fields).length <= BUILD_TX_MAX_STRUCT_FIELDS, {
+        message: `struct cannot exceed ${BUILD_TX_MAX_STRUCT_FIELDS} fields`,
       }),
   }),
   // A unit variant of a #[contracttype] enum, e.g. FundingMode::Upfront.
   z.object({ type: z.literal("enum"), value: sorobanSymbolSchema }),
 ]);
+
+export const buildTxArgSchema: z.ZodType = rawBuildTxArgSchema.superRefine((arg, ctx) => {
+  const depth = getBuildTxArgDepth(arg);
+  if (depth > BUILD_TX_MAX_DEPTH) {
+    ctx.addIssue({
+      code: "custom",
+      message: `Argument nesting depth ${depth} exceeds maximum depth of ${BUILD_TX_MAX_DEPTH}`,
+    });
+  }
+});
 
 /** POST /build-tx body schema validation */
 export const buildTxBodySchema = z.object({
@@ -271,7 +323,7 @@ export const buildTxBodySchema = z.object({
   // Kept as z.string (not z.enum) so type errors keep their existing
   // messages ("Expected string, received boolean").
   method: z
-    .string({ required_error: "method is required" })
+    .string({ error: (iss) => (iss.input === undefined ? "method is required" : undefined) })
     .min(1, "method cannot be empty")
     // Empty strings are left to .min(1) so they keep their own message.
     .refine((m) => m === "" || (BUILD_TX_ALLOWED_METHODS as readonly string[]).includes(m), {
@@ -284,11 +336,14 @@ export const buildTxBodySchema = z.object({
   sourceAddress: stellarAccountField("sourceAddress"),
 });
 
+export const SUBMIT_MAX_XDR_BASE64_CHARS = 16384;
+
 /** POST /submit body */
 export const submitBodySchema = z.object({
   signedXdr: z
-    .string({ required_error: "signedXdr is required", invalid_type_error: "signedXdr must be a string" })
+    .string({ error: (iss) => (iss.input === undefined ? "signedXdr is required" : "signedXdr must be a string") })
     .min(1, "signedXdr cannot be empty")
+    .max(SUBMIT_MAX_XDR_BASE64_CHARS, `signedXdr must not exceed ${SUBMIT_MAX_XDR_BASE64_CHARS} characters`)
     .refine((v) => !/\s/.test(v), {
       message: "signedXdr must not contain whitespace",
     })
@@ -312,16 +367,16 @@ export const submitBodySchema = z.object({
 export const partialReleaseBodySchema = z.object({
   amount: positiveAmountStringSchema("amount"),
   sourceAddress: z
-    .string({ required_error: "sourceAddress is required" })
+    .string({ error: "sourceAddress is required" })
     .refine(isValidStellarAddress, {
       message: "sourceAddress must be a valid Stellar account address (G...)",
     }),
 });
 
 /** POST /:contractId/milestones/:index/claim-auto-release body */
-export const claimAutoReleaseBodySchema = z.object({
+export const claimAutoReleaseBodySchema = z.strictObject({
   sourceAddress: stellarAccountField("sourceAddress"),
-}).strict();
+});
 
 /** Route params: /by-wallet/:address */
 export const byWalletParamsSchema = z.object({
@@ -356,6 +411,8 @@ export const byWalletQuerySchema = z.object({
       { message: "limit must be between 1 and 100" },
     )
     .transform((v) => (typeof v === "number" ? v : parseInt(v, 10))),
+  role: z.enum(["client", "freelancer", "arbiter"]).optional(),
+  state: z.enum(["open", "closed"]).optional(),
 });
 
 /**
@@ -367,12 +424,12 @@ export const createJobDraftBodySchema = z.object({
   freelancer: stellarAccountField("freelancer"),
   arbiter: stellarAccountField("arbiter"),
   token: z
-    .string({ required_error: "token is required" })
+    .string({ error: "token is required" })
     .refine(isValidStellarContractId, {
       message: "token must be a valid Stellar contract address (C...)",
     }),
   autoReleaseDays: z
-    .any({ required_error: "autoReleaseDays is required" })
+    .any()
     .refine((v) => typeof v === "string" || typeof v === "number", {
       message: "autoReleaseDays must be a number",
     })
@@ -389,7 +446,7 @@ export const createJobDraftBodySchema = z.object({
       z.object({
         amount: positiveAmountStringSchema("amount"),
       }),
-      { required_error: "milestones is required", invalid_type_error: "milestones must be an array" },
+      { error: (iss) => (iss.input === undefined ? "milestones is required" : "milestones must be an array") },
     )
     .min(1, "milestones must contain at least one milestone"),
   acceptedAssets: z.array(z.string()).optional().default([]),
@@ -410,14 +467,14 @@ export const createJobDraftLegacyBodySchema = z.object({
   freelancerAddress: stellarAddressSchema,
   arbiterAddress: stellarAddressSchema,
   tokenAddress: z
-    .string({ required_error: "tokenAddress is required" })
+    .string({ error: "tokenAddress is required" })
     .min(1, "tokenAddress cannot be empty"),
   milestones: z
     .array(
       z.object({
         amount: amountSchema,
       }),
-      { required_error: "milestones is required" },
+      { error: "milestones is required" },
     )
     .min(1, "milestones must contain at least one entry"),
 });
@@ -426,11 +483,10 @@ export const createJobDraftLegacyBodySchema = z.object({
  * POST /:contractId/whitelist/update body.
  * Validates the token address and the action (add/remove).
  */
-export const whitelistUpdateBodySchema = z.object({
+export const whitelistUpdateBodySchema = z.strictObject({
   token: z
     .string({
-      required_error: "token is required",
-      invalid_type_error: "token must be a string",
+      error: (iss) => (iss.input === undefined ? "token is required" : "token must be a string"),
     })
     .min(1, "token cannot be empty")
     .refine(isValidStellarContractId, {
@@ -438,11 +494,10 @@ export const whitelistUpdateBodySchema = z.object({
     }),
   action: z
     .enum(["add", "remove"], {
-      required_error: "action is required",
-      invalid_type_error: "action must be one of: add, remove",
+      error: (iss) => (iss.input === undefined ? "action is required" : "action must be one of: add, remove"),
     }),
   adminAddress: stellarAccountField("adminAddress"),
-}).strict();
+});
 
 export type WhitelistUpdateBody = z.infer<typeof whitelistUpdateBodySchema>;
 
@@ -453,7 +508,7 @@ export type CreateJobDraftLegacyBody = z.infer<typeof createJobDraftLegacyBodySc
  * or a Soroban contract address (C...).
  */
 export const stellarAddressOrContractSchema = z
-  .string({ required_error: "Address is required" })
+  .string({ error: "Address is required" })
   .refine((v) => isValidStellarAddress(v) || isValidStellarContractId(v), {
     message: "Invalid Stellar address",
   });
@@ -466,13 +521,12 @@ export const updateWhitelistBodySchema = z
   .object({
     addresses: z
       .array(stellarAddressOrContractSchema, {
-        required_error: "addresses array is required",
-        invalid_type_error: "addresses must be an array",
+        error: (iss) => (iss.input === undefined ? "addresses array is required" : "addresses must be an array"),
       })
       .optional(),
     tokens: z
       .array(stellarAddressOrContractSchema, {
-        invalid_type_error: "tokens must be an array",
+        error: "tokens must be an array",
       })
       .optional(),
   })
@@ -480,7 +534,7 @@ export const updateWhitelistBodySchema = z
     const addresses = data.addresses ?? data.tokens;
     if (!addresses) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "addresses array is required",
         path: ["addresses"],
       });
@@ -488,7 +542,7 @@ export const updateWhitelistBodySchema = z
     }
     if (addresses.length === 0) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "addresses array cannot be empty",
         path: ["addresses"],
       });
@@ -526,7 +580,7 @@ export const whitelistUpdateRequestSchema = z
     const result = branch.safeParse(body);
     if (!result.success) {
       for (const issue of result.error.issues) {
-        ctx.addIssue(issue);
+        ctx.addIssue(issue as never);
       }
     }
   });
@@ -553,7 +607,7 @@ export type CreateJobDraftBody = z.infer<typeof createJobDraftBodySchema>;
 
 export const feePreviewQuerySchema = z.object({
   amount: z
-    .string({ required_error: "amount is required" })
+    .string({ error: "amount is required" })
     .refine(
       (val) => {
         // Plain decimal digits only: BigInt() would also accept "0x10" or " 5".
@@ -567,7 +621,67 @@ export const feePreviewQuerySchema = z.object({
 
 export type FeePreviewQuery = z.infer<typeof feePreviewQuerySchema>;
 
-/** Query params: ?page=&limit= for GET /:contractId/history (#612). */
-export const historyQuerySchema = byWalletQuerySchema;
+const eventCursorSchema = z
+  .union([z.string(), z.number()])
+  .optional()
+  .transform((value) => (value === undefined ? undefined : Number(value)))
+  .refine(
+    (value) => value === undefined || (Number.isSafeInteger(value) && value > 0),
+    { message: "cursor must be a positive event row id" },
+  );
+
+/**
+ * Query params for GET /:contractId/history. `order`, cursors and opt-in totals
+ * implement the newest-first keyset paging introduced in #932.
+ */
+export const historyQuerySchema = byWalletQuerySchema.extend({
+  order: z.enum(["asc", "desc"]).optional(),
+  before: eventCursorSchema,
+  after: eventCursorSchema,
+  includeTotal: z
+    .union([z.string(), z.boolean()])
+    .optional()
+    .transform((value) => value === true || value === "true"),
+});
 
 export type HistoryQuery = z.infer<typeof historyQuerySchema>;
+
+/** Route params: /api/wallets/:address/activity */
+export const walletActivityParamsSchema = z.object({
+  address: stellarAddressSchema,
+});
+
+/** Query params: ?since=&limit= for GET /api/wallets/:address/activity */
+export const walletActivityQuerySchema = z.object({
+  since: z
+    .union([z.string(), z.number()])
+    .optional()
+    .refine(
+      (v) =>
+        v === undefined ||
+        (typeof v === "number"
+          ? Number.isInteger(v) && v >= 0
+          : /^\d+$/.test(v)),
+      { message: "since must be a non-negative integer cursor" },
+    )
+    .transform((v) =>
+      v === undefined ? undefined : typeof v === "number" ? v : parseInt(v, 10),
+    ),
+  limit: z
+    .union([z.string(), z.number()])
+    .optional()
+    .default("50")
+    .refine(
+      (v) =>
+        typeof v === "number"
+          ? Number.isInteger(v) && v >= 1 && v <= 100
+          : /^\d+$/.test(v) &&
+            parseInt(v, 10) >= 1 &&
+            parseInt(v, 10) <= 100,
+      { message: "limit must be between 1 and 100" },
+    )
+    .transform((v) => (typeof v === "number" ? v : parseInt(v, 10))),
+});
+
+export type WalletActivityParams = z.infer<typeof walletActivityParamsSchema>;
+export type WalletActivityQuery = z.infer<typeof walletActivityQuerySchema>;
