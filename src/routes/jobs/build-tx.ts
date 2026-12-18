@@ -6,16 +6,15 @@ import {
   nativeToScVal,
   Address,
   buildTxRateLimit,
-  buildTxCors,
   buildTxSecurityHeaders,
   sendError,
   validateWithFields,
   buildTxBodySchema,
   logger,
   randomUUID,
-  NETWORK_PASSPHRASE,
   server,
 } from "./shared.js";
+import { config } from "../../config.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
 import { getInclusionFee } from "../../utils/fee-helper.js";
 
@@ -26,19 +25,25 @@ import {
   BUILD_TX_CACHE_TTL,
   UNSIGNED_TX_TIMEOUT_S,
   unsignedTxValidUntil,
-  getFreshCachedXdr,
-  setCachedXdr,
+  setCachedBuildTx,
+  isFreshBuildTx,
+  getContractCacheGeneration,
+  type BuildTxPayload,
 } from "./caches.js";
+import { cachedSingleFlight } from "./dedupe.js";
 import { formatError } from "../../utils/format-error.js";
+
+/** Minimal shape of a validated build-tx argument element. */
+type ContractArg = { type: string; value: unknown };
 
 
 /**
- * build-tx answers with the standard `{ success, data: { xdr } }` envelope
- * (#772). The top-level `xdr` is kept, deprecated, because the deployed
- * frontend still reads it; drop it once escrow-frontend reads `data.xdr`.
+ * build-tx answers with the standard envelope and, additively, the prepared
+ * transaction metadata (#962). The top-level `xdr` is kept, deprecated, because
+ * the deployed frontend still reads it; drop it once it reads `data.xdr`.
  */
-function sendBuildTxSuccess(res: Response, xdr: string): void {
-  res.status(200).json({ success: true, data: { xdr }, xdr });
+function sendBuildTxSuccess(res: Response, payload: BuildTxPayload): void {
+  res.status(200).json({ success: true, data: payload, xdr: payload.xdr });
 }
 
 const router = Router();
@@ -48,7 +53,6 @@ const router = Router();
 // ---------------------------------------------------------------------------
 router.post(
   "/build-tx",
-  buildTxCors,
   buildTxSecurityHeaders,
   // buildTxRateLimit supersedes the generic strictLimiter for this route.
   buildTxRateLimit,
@@ -78,8 +82,9 @@ router.post(
     try {
       // Validate for whitelist management methods
       if (method === "add_whitelisted_token" || method === "remove_whitelisted_token") {
-        const adminArg = args.find((a: any) => a.type === "address" && a.value);
-        const tokenArg = args.find((a: any) => a.type === "address" && a.value && a !== adminArg);
+        const typedArgs = (args as ContractArg[]) || [];
+        const adminArg = typedArgs.find((a) => a.type === "address" && a.value);
+        const tokenArg = typedArgs.find((a) => a.type === "address" && a.value && a !== adminArg);
 
         if (!adminArg || !tokenArg) {
           logger.warn("Missing admin/token args for whitelist management", {
@@ -112,54 +117,51 @@ router.post(
       const cacheKey = buildTxCacheKey(contractId, method, sourceAddress, args || []);
 
       logger.debug("Checking build-tx cache", { traceId, ...pathVars, cacheKey });
-      const cached = getFreshCachedXdr(buildTxCache, cacheKey);
-      if (cached !== undefined) {
-        logger.info("Build-tx XDR served from cache", {
-          traceId,
-          ...pathVars,
-          source: "cache",
-          xdrLength: cached.length,
-        });
-        logger.debug("Build-tx response body prepared", {
-          traceId,
-          ...pathVars,
-          success: true,
-          xdrLength: cached.length,
-        });
-        logger.info("Build-tx response sent", {
-          traceId,
-          ...pathVars,
-          status: 200,
-          success: true,
-          cached: true,
-          xdrLength: cached.length,
-        });
-        sendBuildTxSuccess(res, cached);
-        return;
-      }
-
-      let requestPromise = inFlightBuildTxRequests.get(cacheKey);
-      const servedFromInFlight = Boolean(requestPromise);
-
-      logger.debug("Checking in-flight build-tx requests", {
-        traceId,
-        ...pathVars,
-        cacheKey,
-      });
-
-      if (!requestPromise) {
-        requestPromise = (async (): Promise<string> => {
+      const sourceRef = { current: "rpc" as "cache" | "in-flight" | "rpc" };
+      const payload = await cachedSingleFlight({
+        cache: buildTxCache,
+        inFlight: inFlightBuildTxRequests,
+        key: cacheKey,
+        isFresh: isFreshBuildTx,
+        log: (s) => {
+          sourceRef.current = s;
+          if (s === "cache") {
+            const cached = buildTxCache.get<BuildTxPayload>(cacheKey);
+            logger.info("Build-tx XDR served from cache", {
+              traceId,
+              ...pathVars,
+              source: "cache",
+              xdrLength: cached?.xdr.length ?? 0,
+            });
+            logger.debug("Build-tx response body prepared", {
+              traceId,
+              ...pathVars,
+              success: true,
+              xdrLength: cached?.xdr.length ?? 0,
+            });
+            logger.info("Build-tx response sent", {
+              traceId,
+              ...pathVars,
+              status: 200,
+              success: true,
+              cached: true,
+              xdrLength: cached?.xdr.length ?? 0,
+            });
+          }
+        },
+        produce: async () => {
+          const generationAtStart = getContractCacheGeneration(contractId as string);
           logger.info("Fetching build-tx XDR from Stellar RPC", {
             traceId,
             ...pathVars,
           });
 
-          const fee = await getInclusionFee(server);
+          const inclusionFee = await getInclusionFee(server);
           logger.debug("Building Stellar transaction for build-tx", {
             traceId,
             ...pathVars,
             method,
-            fee,
+            fee: inclusionFee,
             timeout: UNSIGNED_TX_TIMEOUT_S,
           });
           const contract = new Contract(contractId as string);
@@ -173,36 +175,36 @@ router.post(
             ...pathVars,
           });
 
-          const toScVal = (a: any): any => {
-            if (a.type === "address") return Address.fromString(a.value).toScVal();
-            if (a.type === "i128") return nativeToScVal(BigInt(a.value), { type: "i128" });
+          const toScVal = (a: ContractArg): ReturnType<typeof nativeToScVal> => {
+            if (a.type === "address") return Address.fromString(String(a.value)).toScVal();
+            if (a.type === "i128") return nativeToScVal(BigInt(String(a.value)), { type: "i128" });
             if (a.type === "u32") return nativeToScVal(a.value, { type: "u32" });
-            if (a.type === "u64") return nativeToScVal(BigInt(a.value), { type: "u64" });
+            if (a.type === "u64") return nativeToScVal(BigInt(String(a.value)), { type: "u64" });
             // A JS boolean always becomes scvBool; SDK v16 no longer types `type: "bool"`.
             if (a.type === "bool") return nativeToScVal(a.value);
             // Hex-encoded bytes, e.g. the BytesN<32> milestone spec hashes
             // and the salt `create_escrow` takes.
             if (a.type === "bytes") return nativeToScVal(Buffer.from(String(a.value), "hex"));
             if (a.type === "vec") {
-              return nativeToScVal(a.value.map((item: any) => toScVal(item)));
+              return nativeToScVal((a.value as ContractArg[]).map((item) => toScVal(item)));
             }
             // A unit enum variant is a one-symbol vec.
             if (a.type === "enum") return nativeToScVal([a.value], { type: "symbol" });
             if (a.type === "struct") {
               // #[contracttype] structs are maps keyed by field symbol, sorted.
-              const fields = Object.keys(a.value).sort();
+              const fields = Object.keys(a.value as Record<string, ContractArg>).sort();
               return nativeToScVal(
-                Object.fromEntries(fields.map((f) => [f, toScVal(a.value[f])])),
+                Object.fromEntries(fields.map((f) => [f, toScVal((a.value as Record<string, ContractArg>)[f])])),
                 { type: Object.fromEntries(fields.map((f) => [f, ["symbol", null]])) },
               );
             }
             return nativeToScVal(a.value);
           };
-          const scArgs = (args || []).map((a: any) => toScVal(a));
+          const scArgs = ((args as ContractArg[]) || []).map((a) => toScVal(a));
 
           const tx = new TransactionBuilder(account, {
-            fee,
-            networkPassphrase: NETWORK_PASSPHRASE,
+            fee: inclusionFee,
+            networkPassphrase: config.networkPassphrase,
           })
             .addOperation(contract.call(method, ...scArgs))
             .setTimeout(UNSIGNED_TX_TIMEOUT_S)
@@ -214,65 +216,62 @@ router.post(
           });
           const prepared = await server.prepareTransaction(tx);
           const xdr = prepared.toXDR();
-          logger.debug("Storing build-tx XDR in cache", {
-            traceId,
-            ...pathVars,
-            cacheKey,
-            xdrLength: xdr.length,
-            ttlSeconds: BUILD_TX_CACHE_TTL,
-          });
-          setCachedXdr(buildTxCache, cacheKey, xdr, unsignedTxValidUntil(tx), BUILD_TX_CACHE_TTL);
-          return xdr;
-        })();
+          const totalFee = String(prepared.fee);
+          const resourceFee = String(
+            BigInt(totalFee) >= BigInt(inclusionFee)
+              ? BigInt(totalFee) - BigInt(inclusionFee)
+              : 0n,
+          );
+          const payload: BuildTxPayload = {
+            xdr,
+            hash: Buffer.from(prepared.hash()).toString("hex"),
+            validUntil: unsignedTxValidUntil(tx),
+            fee: { total: totalFee, inclusion: String(inclusionFee), resource: resourceFee },
+          };
+          if (getContractCacheGeneration(contractId as string) === generationAtStart) {
+            logger.debug("Storing build-tx payload in cache", {
+              traceId,
+              ...pathVars,
+              cacheKey,
+              xdrLength: xdr.length,
+              ttlSeconds: BUILD_TX_CACHE_TTL,
+            });
+            setCachedBuildTx(buildTxCache, cacheKey, payload, BUILD_TX_CACHE_TTL);
+          } else {
+            logger.debug("Skipping stale build-tx cache write after contract invalidation", {
+              traceId,
+              ...pathVars,
+              cacheKey,
+            });
+          }
+          return payload;
+        },
+      });
 
-        inFlightBuildTxRequests.set(cacheKey, requestPromise);
-        logger.debug("In-flight build-tx promise registered", {
-          traceId,
-          ...pathVars,
-          cacheKey,
-        });
+      if (sourceRef.current === "cache") {
+        sendBuildTxSuccess(res, payload);
+        return;
       }
 
-      let xdr: string;
-      try {
-        xdr = await requestPromise;
-      } catch (err: unknown) {
-        logger.debug("RPC promise rejected for build-tx, clearing cache entry", {
-          traceId,
-          ...pathVars,
-          cacheKey,
-          error: formatError(err),
-        });
-        buildTxCache.del(cacheKey);
-        throw err;
-      } finally {
-        inFlightBuildTxRequests.delete(cacheKey);
-        logger.debug("In-flight build-tx promise unregistered", {
-          traceId,
-          ...pathVars,
-          cacheKey,
-        });
-      }
-
-      if (servedFromInFlight) {
+      if (sourceRef.current === "in-flight") {
         logger.info("Build-tx XDR served from in-flight cache", {
           traceId,
           ...pathVars,
           source: "in-flight",
-          xdrLength: xdr.length,
+          xdrLength: payload.xdr.length,
         });
       }
 
       logger.info("Build-tx XDR built successfully", {
         traceId,
         ...pathVars,
-        xdrLength: xdr.length,
+        xdrLength: payload.xdr.length,
       });
       logger.debug("Build-tx response body prepared", {
         traceId,
         ...pathVars,
         success: true,
-        xdrLength: xdr.length,
+        xdrLength: payload.xdr.length,
       });
       logger.info("Build-tx response sent", {
         traceId,
@@ -280,10 +279,10 @@ router.post(
         status: 200,
         success: true,
         cached: false,
-        xdrLength: xdr.length,
+        xdrLength: payload.xdr.length,
       });
 
-      sendBuildTxSuccess(res, xdr);
+      sendBuildTxSuccess(res, payload);
     } catch (err: unknown) {
       const message = formatError(err);
       const stack = err instanceof Error ? err.stack : undefined;
