@@ -75,7 +75,7 @@ import {
   buildSimulationTx,
 } from "../../utils/soroban-call.js";
 import logger from "../../utils/logger.js";
-import { redactUrl, redactUrlsInText, truncateForLog, rejectedQueryLogMeta } from "../../utils/log-redaction.js";
+import { redactUrl, redactUrlsInText } from "../../utils/log-redaction.js";
 import { isValidStellarAddress, isValidStellarContractId } from "../../utils/stellar.js";
 import { randomUUID } from "crypto";
 

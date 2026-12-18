@@ -101,10 +101,12 @@ describe("fixed strategy", () => {
   });
 
   it.each([["0"], ["-5"], ["abc"], ["1.5"]])(
-    "ignores an invalid INCLUSION_FEE_STROOPS=%s",
-    async (value) => {
+    "invalid INCLUSION_FEE_STROOPS=%s throws naming the variable (#1119)",
+    (value) => {
       process.env.INCLUSION_FEE_STROOPS = value;
-      expect(await getInclusionFee(source)).toBe("100");
+      // With the new config-based validation, invalid values throw at read time
+      // instead of silently falling back to BASE_FEE.
+      expect(() => resolveFixedInclusionFee()).toThrow(/INCLUSION_FEE_STROOPS/);
     },
   );
 });

@@ -367,3 +367,46 @@ describe("POST /api/jobs/create-job-draft – CORS and security headers", () => 
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #1117: GET /api/jobs/drafts/:id UUID validation and rate limit
+// ---------------------------------------------------------------------------
+
+describe("GET /api/jobs/drafts/:id – UUID validation and rate limit (#1117)", () => {
+  beforeEach(() => {
+    resetCreateJobDraftRateLimitBuckets();
+    process.env.CREATE_JOB_DRAFT_RATE_MAX = "100";
+  });
+
+  afterEach(() => {
+    resetCreateJobDraftRateLimitBuckets();
+    delete process.env.CREATE_JOB_DRAFT_RATE_MAX;
+  });
+
+  it("returns 400 for a non-UUID id without querying the database", async () => {
+    const app = buildApp();
+    const res = await request(app)
+      .get("/api/jobs/drafts/not-a-uuid")
+      .expect(400);
+
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe("ValidationError");
+    expect(res.body.details[0].message).toMatch(/uuid/i);
+  });
+
+  it("returns 429 once the rate limit is exceeded", async () => {
+    process.env.CREATE_JOB_DRAFT_RATE_MAX = "3";
+    const app = buildApp();
+    // Use a valid UUID for each call so the UUID validation doesn't fire
+    const uuid = "00000000-0000-0000-0000-000000000000";
+    for (let i = 0; i < 3; i++) {
+      await request(app).get(`/api/jobs/drafts/${uuid}`);
+    }
+
+    const res = await request(app)
+      .get(`/api/jobs/drafts/${uuid}`)
+      .expect(429);
+
+    expect(res.body.success).toBe(false);
+  });
+});
