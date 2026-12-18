@@ -8,6 +8,7 @@ import {
   contractIdParamsSchema,
   sendError,
   logger,
+  truncateForLog,
 } from "./shared.js";
 import { getDb } from "../../indexer/db.js";
 import { formatRowToCsv } from "../../utils/csv-serializer.js";
@@ -70,7 +71,7 @@ router.get(
   jobContractSecurityHeaders,
   jobContractRateLimit,
   validate(contractIdParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided", { contractId: truncateForLog(req.params.contractId) }),
   ),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;

@@ -10,6 +10,8 @@ import {
   validate,
   contractIdParamsSchema,
   historyQuerySchema,
+  truncateForLog,
+  rejectedQueryLogMeta,
 } from "./shared.js";
 import type { RequestWithValidatedQuery } from "./shared.js";
 import type { EventDbRow } from "../../indexer/db.js";
@@ -58,10 +60,10 @@ router.get(
   jobContractSecurityHeaders,
   jobContractRateLimit,
   validate(contractIdParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided", { contractId: truncateForLog(req.params.contractId) }),
   ),
-  validate(historyQuerySchema, "query", (req) =>
-    logger.warn("Invalid history query", { query: req.query }),
+  validate(historyQuerySchema, "query", (req, error) =>
+    logger.warn("Invalid history query", rejectedQueryLogMeta(req, error)),
   ),
   (req: Request, res: Response) => {
     try {

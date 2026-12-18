@@ -18,6 +18,8 @@ import {
   convertScValToNativeStrings,
   maskAddress,
   buildSimulationTx,
+  truncateForLog,
+  rejectedQueryLogMeta,
 } from "./shared.js";
 import { getCachedJobState } from "../../indexer/job-state-cache.js";
 import type {
@@ -117,10 +119,10 @@ router.get(
   jobContractSecurityHeaders,
   jobContractRateLimit,
   validate(contractIdParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided", { contractId: truncateForLog(req.params.contractId) }),
   ),
-  validate(feePreviewQuerySchema, "query", (req) =>
-    logger.warn("Invalid fee-preview query", { query: req.query }),
+  validate(feePreviewQuerySchema, "query", (req, error) =>
+    logger.warn("Invalid fee-preview query", rejectedQueryLogMeta(req, error)),
   ),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
@@ -193,7 +195,7 @@ router.get(
   jobContractSecurityHeaders,
   jobContractRateLimit,
   validate(contractIdParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided", { contractId: truncateForLog(req.params.contractId) }),
   ),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;

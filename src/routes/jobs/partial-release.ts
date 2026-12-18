@@ -15,6 +15,7 @@ import {
   randomUUID,
   server,
   sendSuccess,
+  truncateForLog,
 } from "./shared.js";
 import { config } from "../../config.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
@@ -47,7 +48,10 @@ router.post(
   partialReleaseSecurityHeaders,
   partialReleaseRateLimit,
   validateWithFields(contractMilestoneParamsSchema, "params", (req) =>
-    logger.warn("Invalid params for partial-release", { params: req.params }),
+    logger.warn("Invalid params for partial-release", {
+      contractId: truncateForLog(req.params.contractId),
+      index: truncateForLog(req.params.index),
+    }),
   ),
   validateWithFields(partialReleaseBodySchema, "body", (req, error) =>
     logger.warn("Invalid body for partial-release", rejectedRequestLogMeta(req, error)),

@@ -75,12 +75,12 @@ import {
   buildSimulationTx,
 } from "../../utils/soroban-call.js";
 import logger from "../../utils/logger.js";
-import { redactUrl, redactUrlsInText } from "../../utils/log-redaction.js";
+import { redactUrl, redactUrlsInText, truncateForLog, rejectedQueryLogMeta } from "../../utils/log-redaction.js";
 import { isValidStellarAddress, isValidStellarContractId } from "../../utils/stellar.js";
 import { randomUUID } from "crypto";
 
 // maskAddress lives in utils/log-redaction.ts (#866); re-exported for routes.
-export { maskAddress } from "../../utils/log-redaction.js";
+export { maskAddress, truncateForLog, rejectedQueryLogMeta } from "../../utils/log-redaction.js";
 
 export function getContractId(): string {
   return config.contractId;
