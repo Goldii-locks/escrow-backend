@@ -1,5 +1,5 @@
-import { BASE_FEE } from "@stellar/stellar-sdk";
 import logger from "./logger.js";
+import { config } from "../config.js";
 
 /**
  * Inclusion fee for every transaction the backend builds (#681).
@@ -11,8 +11,8 @@ import logger from "./logger.js";
  *   `MAX_INCLUSION_FEE_STROOPS`. Any RPC failure falls back to the fixed fee
  *   so building a transaction never fails because fee stats were unavailable.
  *
- * Settings are read on each call so they can be changed without a restart
- * (and per test).
+ * Settings are read from config (which reads process.env live) so they can be
+ * changed without a restart and are validated at startup (#1119).
  */
 
 export type InclusionFeeStrategy = "fixed" | "feeStats";
@@ -22,34 +22,22 @@ export interface FeeStatsSource {
   getFeeStats(): Promise<{ sorobanInclusionFee: { p90: string } }>;
 }
 
-const DEFAULT_MAX_INCLUSION_FEE_STROOPS = 100_000;
-const DEFAULT_FEE_STATS_CACHE_TTL_S = 15;
-
-function readPositiveIntEnv(name: string): number | undefined {
-  const raw = process.env[name];
-  if (raw === undefined || !/^\d+$/.test(raw.trim())) return undefined;
-  const value = parseInt(raw, 10);
-  return value > 0 ? value : undefined;
-}
-
 export function resolveInclusionFeeStrategy(): InclusionFeeStrategy {
-  return process.env.INCLUSION_FEE_STRATEGY === "feeStats" ? "feeStats" : "fixed";
+  return config.inclusionFeeStrategy;
 }
 
-/** `INCLUSION_FEE_STROOPS`, or `BASE_FEE` when unset or invalid. */
+/** `INCLUSION_FEE_STROOPS`, or `BASE_FEE` (100) when unset. */
 export function resolveFixedInclusionFee(): number {
-  return readPositiveIntEnv("INCLUSION_FEE_STROOPS") ?? parseInt(BASE_FEE, 10);
+  return config.inclusionFeeStroops;
 }
 
 /** Upper bound applied to fee-stats derived fees. */
 export function resolveMaxInclusionFee(): number {
-  return readPositiveIntEnv("MAX_INCLUSION_FEE_STROOPS") ?? DEFAULT_MAX_INCLUSION_FEE_STROOPS;
+  return config.maxInclusionFeeStroops;
 }
 
 function resolveFeeStatsCacheTtlMs(): number {
-  return (
-    (readPositiveIntEnv("INCLUSION_FEE_CACHE_TTL_S") ?? DEFAULT_FEE_STATS_CACHE_TTL_S) * 1000
-  );
+  return config.feeStatsCacheTtlS * 1000;
 }
 
 let cachedFeeStats: { p90: number; expiresAt: number } | null = null;
