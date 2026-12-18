@@ -70,6 +70,7 @@ Legend:
 | `src/middleware/global-cors.ts` | live | — |
 | `src/middleware/job-contract-rate-limit.ts` | live | — |
 | `src/middleware/job-contract-security.ts` | live | — |
+| `src/middleware/known-contract.ts` | live | — |
 | `src/middleware/rateLimiter.ts` | live | — |
 | `src/middleware/request-id.ts` | live | — |
 | `src/middleware/validate.ts` | live | — |

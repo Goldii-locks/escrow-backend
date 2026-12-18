@@ -17,6 +17,7 @@ import {
 } from "./shared.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
 import { getInclusionFee } from "../../utils/fee-helper.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 
 import {
   buildTxCache,
@@ -59,24 +60,14 @@ router.post(
   validateWithFields(buildTxBodySchema, "body", (req, error) =>
     logger.warn("Invalid build-tx request body", rejectedRequestLogMeta(req, error)),
   ),
+  // Unknown contracts are rejected before any getAccount/prepareTransaction
+  // call so build-tx cannot spend the shared RPC quota on arbitrary ids (#1091).
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const { contractId, method, args, sourceAddress } = req.body;
     // Reuse the request id (#773); a fresh one when mounted without it.
     const traceId = req.id ?? randomUUID();
     const pathVars = { contractId, method, sourceAddress };
-
-    logger.debug("Build-tx handler entered", {
-      traceId,
-      ...pathVars,
-      params: req.params,
-      bodyKeys: Object.keys(req.body ?? {}),
-      argCount: (args || []).length,
-    });
-
-    logger.info("Build-tx request received", {
-      traceId,
-      ...pathVars,
-    });
 
     try {
       // Validate for whitelist management methods
@@ -90,20 +81,6 @@ router.post(
             traceId,
             ...pathVars,
           });
-          logger.debug("Build-tx error response body prepared", {
-            traceId,
-            ...pathVars,
-            success: false,
-            clientError:
-              "Both admin (address) and token (address) arguments are required for whitelist management methods",
-          });
-          logger.info("Build-tx response sent", {
-            traceId,
-            ...pathVars,
-            status: 400,
-            success: false,
-            error: "whitelist management args validation",
-          });
           sendError(
             res,
             400,
@@ -116,44 +93,22 @@ router.post(
       const cacheKey = buildTxCacheKey(contractId, method, sourceAddress, args || []);
 
       logger.debug("Checking build-tx cache", { traceId, ...pathVars, cacheKey });
-      const sourceRef = { current: "rpc" as "cache" | "in-flight" | "rpc" };
       const payload = await cachedSingleFlight({
         cache: buildTxCache,
         inFlight: inFlightBuildTxRequests,
         key: cacheKey,
         isFresh: isFreshBuildTx,
+        // The single informational line for the request (#1093): one line per
+        // build-tx, naming where the XDR comes from. Status and duration are
+        // already written by the HTTP request logger.
         log: (s) => {
-          sourceRef.current = s;
-          if (s === "cache") {
-            const cached = buildTxCache.get<BuildTxPayload>(cacheKey);
-            logger.info("Build-tx XDR served from cache", {
-              traceId,
-              ...pathVars,
-              source: "cache",
-              xdrLength: cached?.xdr.length ?? 0,
-            });
-            logger.debug("Build-tx response body prepared", {
-              traceId,
-              ...pathVars,
-              success: true,
-              xdrLength: cached?.xdr.length ?? 0,
-            });
-            logger.info("Build-tx response sent", {
-              traceId,
-              ...pathVars,
-              status: 200,
-              success: true,
-              cached: true,
-              xdrLength: cached?.xdr.length ?? 0,
-            });
-          }
-        },
-        produce: async () => {
-          logger.info("Fetching build-tx XDR from Stellar RPC", {
+          logger.info("Build-tx request processed", {
             traceId,
             ...pathVars,
+            source: s,
           });
-
+        },
+        produce: async () => {
           const inclusionFee = await getInclusionFee(server);
           logger.debug("Building Stellar transaction for build-tx", {
             traceId,
@@ -238,40 +193,6 @@ router.post(
         },
       });
 
-      if (sourceRef.current === "cache") {
-        sendBuildTxSuccess(res, payload);
-        return;
-      }
-
-      if (sourceRef.current === "in-flight") {
-        logger.info("Build-tx XDR served from in-flight cache", {
-          traceId,
-          ...pathVars,
-          source: "in-flight",
-          xdrLength: payload.xdr.length,
-        });
-      }
-
-      logger.info("Build-tx XDR built successfully", {
-        traceId,
-        ...pathVars,
-        xdrLength: payload.xdr.length,
-      });
-      logger.debug("Build-tx response body prepared", {
-        traceId,
-        ...pathVars,
-        success: true,
-        xdrLength: payload.xdr.length,
-      });
-      logger.info("Build-tx response sent", {
-        traceId,
-        ...pathVars,
-        status: 200,
-        success: true,
-        cached: false,
-        xdrLength: payload.xdr.length,
-      });
-
       sendBuildTxSuccess(res, payload);
     } catch (err: unknown) {
       const message = formatError(err);
@@ -287,19 +208,6 @@ router.post(
         ...pathVars,
         error: message,
         stack,
-      });
-      logger.debug("Build-tx error response body prepared", {
-        traceId,
-        ...pathVars,
-        success: false,
-        clientError: "Internal server error",
-      });
-      logger.info("Build-tx response sent", {
-        traceId,
-        ...pathVars,
-        status: 500,
-        success: false,
-        error: message,
       });
       sendError(res, 500, "Internal server error");
     }

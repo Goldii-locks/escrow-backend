@@ -36,6 +36,7 @@ import {
   classifySimError,
 } from "./errors.js";
 import { formatError } from "../../utils/format-error.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 
 const router = Router();
 
@@ -52,6 +53,7 @@ router.post(
   validateWithFields(partialReleaseBodySchema, "body", (req, error) =>
     logger.warn("Invalid body for partial-release", rejectedRequestLogMeta(req, error)),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     // Reuse the request id (#773); a fresh one when mounted without it.
     const traceId = req.id ?? randomUUID();

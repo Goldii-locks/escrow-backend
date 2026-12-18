@@ -34,6 +34,18 @@ function buildApp() {
   return app;
 }
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = VALID_CONTRACT;
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("GET /api/jobs/:contractId – error interceptor", () => {
   beforeEach(() => {
     mockGetAccount.mockReset();

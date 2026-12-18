@@ -132,6 +132,30 @@ export const config = {
     return readIntEnv("FEE_PREVIEW_CACHE_TTL_S", 30);
   },
 
+  // Unsigned XDR validity window handed to the frontend (#677, #1094).
+  // Previously parsed in routes/jobs/caches.ts with a silent clamp, so a
+  // typo was quietly reinterpreted instead of failing startup. The bounds
+  // are the same 120–300 s window the clamp used to enforce, now explicit.
+  get unsignedTxTimeoutS(): number {
+    const value = readIntEnv("UNSIGNED_TX_TIMEOUT_S", 180, 120);
+    if (value > 300) {
+      throw new Error(
+        `Invalid numeric environment variable UNSIGNED_TX_TIMEOUT_S=${JSON.stringify(process.env.UNSIGNED_TX_TIMEOUT_S)}: ` +
+          `must be <= 300 (default 180)`,
+      );
+    }
+    return value;
+  },
+
+  /**
+   * A cached unsigned XDR is only served while at least this many seconds of
+   * its time bound remain; otherwise a fresh one is built (#677). Must stay
+   * strictly below `unsignedTxTimeoutS` (checked in validateRelationships).
+   */
+  get unsignedTxMinRemainingS(): number {
+    return readIntEnv("UNSIGNED_TX_MIN_REMAINING_S", 20, 0);
+  },
+
   // Rate limiting
   get rateLimitWindowMs(): number {
     return readIntEnv("RATE_LIMIT_WINDOW_MS", 60000, 1);
@@ -368,6 +392,15 @@ function validateRelationships(): void {
     throw new Error(
       `Invalid configuration: READY_MAX_POLL_AGE_MS (${config.readyMaxPollAgeMs}) ` +
         `must be greater than POLL_INTERVAL_MS (${config.pollIntervalMs})`,
+    );
+  }
+  // #1094: a signing window at or above the transaction's own timeout would
+  // make every cached unsigned XDR unservable (or never expiring), so the
+  // minimum remaining time has to stay strictly below the timeout.
+  if (config.unsignedTxMinRemainingS >= config.unsignedTxTimeoutS) {
+    throw new Error(
+      `Invalid configuration: UNSIGNED_TX_MIN_REMAINING_S (${config.unsignedTxMinRemainingS}) ` +
+        `must be less than UNSIGNED_TX_TIMEOUT_S (${config.unsignedTxTimeoutS})`,
     );
   }
 }

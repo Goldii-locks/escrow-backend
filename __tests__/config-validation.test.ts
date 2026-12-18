@@ -130,3 +130,65 @@ describe("related numeric settings validation (#1069)", () => {
     );
   });
 });
+
+describe("unsigned XDR env validation (#1094)", () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("uses the documented defaults when unset (180s timeout, 20s min remaining)", () => {
+    delete process.env.UNSIGNED_TX_TIMEOUT_S;
+    delete process.env.UNSIGNED_TX_MIN_REMAINING_S;
+    expect(config.unsignedTxTimeoutS).toBe(180);
+    expect(config.unsignedTxMinRemainingS).toBe(20);
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it("UNSIGNED_TX_TIMEOUT_S=3m fails startup naming the variable", () => {
+    process.env.UNSIGNED_TX_TIMEOUT_S = "3m";
+    expect(() => validateConfigAtStartup()).toThrow(/UNSIGNED_TX_TIMEOUT_S/);
+  });
+
+  it("UNSIGNED_TX_TIMEOUT_S=60 below the 120s floor fails naming the variable", () => {
+    process.env.UNSIGNED_TX_TIMEOUT_S = "60";
+    expect(() => validateConfigAtStartup()).toThrow(/UNSIGNED_TX_TIMEOUT_S/);
+  });
+
+  it("UNSIGNED_TX_TIMEOUT_S=400 above the 300s ceiling fails naming the variable", () => {
+    process.env.UNSIGNED_TX_TIMEOUT_S = "400";
+    expect(() => validateConfigAtStartup()).toThrow(/UNSIGNED_TX_TIMEOUT_S/);
+  });
+
+  it("accepts the explicit bounds 120s and 300s", () => {
+    process.env.UNSIGNED_TX_TIMEOUT_S = "120";
+    process.env.UNSIGNED_TX_MIN_REMAINING_S = "0";
+    expect(config.unsignedTxTimeoutS).toBe(120);
+    expect(config.unsignedTxMinRemainingS).toBe(0);
+    expect(() => validateConfigAtStartup()).not.toThrow();
+
+    process.env.UNSIGNED_TX_TIMEOUT_S = "300";
+    process.env.UNSIGNED_TX_MIN_REMAINING_S = "299";
+    expect(config.unsignedTxTimeoutS).toBe(300);
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it("UNSIGNED_TX_MIN_REMAINING_S=abc fails startup naming the variable", () => {
+    process.env.UNSIGNED_TX_MIN_REMAINING_S = "abc";
+    expect(() => validateConfigAtStartup()).toThrow(/UNSIGNED_TX_MIN_REMAINING_S/);
+  });
+
+  it("UNSIGNED_TX_MIN_REMAINING_S=-1 fails startup naming the variable", () => {
+    process.env.UNSIGNED_TX_MIN_REMAINING_S = "-1";
+    expect(() => validateConfigAtStartup()).toThrow(/UNSIGNED_TX_MIN_REMAINING_S/);
+  });
+
+  it("MIN_REMAINING at or above TIMEOUT fails naming both variables", () => {
+    process.env.UNSIGNED_TX_TIMEOUT_S = "120";
+    process.env.UNSIGNED_TX_MIN_REMAINING_S = "120";
+    expect(() => validateConfigAtStartup()).toThrow(
+      /UNSIGNED_TX_MIN_REMAINING_S.*UNSIGNED_TX_TIMEOUT_S|UNSIGNED_TX_TIMEOUT_S.*UNSIGNED_TX_MIN_REMAINING_S/,
+    );
+  });
+});

@@ -3,8 +3,69 @@ import NodeCache from "node-cache";
 import { config } from "../../config.js";
 import { safeCacheSet } from "../../utils/cache.js";
 
+// ---------------------------------------------------------------------------
+// Contract-key index (#1095)
+// ---------------------------------------------------------------------------
+// `invalidateContractCaches` runs once per contract of every inserted event
+// batch, inside the poller's serialized write queue. Listing every key of
+// five caches to find one contract's entries costs O(total keys) main-thread
+// work per contract per batch, so each per-contract cache keeps a
+// `contractId -> Set<cacheKey>` index instead. The index is driven by the
+// cache's own `set` / `del` / `flush` events, which cover writes,
+// overwrites, manual deletes, `flushAll()` and expiration (node-cache removes
+// expired entries through `del()`), so it can never drift from the cache.
+type ContractKeyIndex = Map<string, Set<string>>;
+
+const contractKeyIndexes = new Map<NodeCache, ContractKeyIndex>();
+
+/**
+ * The contract a cache key belongs to: the `<contractId>` prefix of
+ * `<contractId>:…` keys, or the whole key for the whitelist cache, which is
+ * keyed by the bare contract id. Stellar contract ids are strkeys and never
+ * contain a colon, so the split is unambiguous.
+ */
+function contractIdOfCacheKey(key: string): string {
+  const sep = key.indexOf(":");
+  return sep === -1 ? key : key.slice(0, sep);
+}
+
+/** Create a NodeCache that tracks which keys belong to which contract. */
+function createContractIndexedCache(
+  options: ConstructorParameters<typeof NodeCache>[0],
+): NodeCache {
+  const cache = new NodeCache(options);
+  const index: ContractKeyIndex = new Map();
+  contractKeyIndexes.set(cache, index);
+
+  cache.on("set", (rawKey: string | number) => {
+    const key = String(rawKey);
+    const contractId = contractIdOfCacheKey(key);
+    let keys = index.get(contractId);
+    if (!keys) {
+      keys = new Set<string>();
+      index.set(contractId, keys);
+    }
+    keys.add(key);
+  });
+
+  cache.on("del", (rawKey: string | number) => {
+    const key = String(rawKey);
+    const contractId = contractIdOfCacheKey(key);
+    const keys = index.get(contractId);
+    if (!keys) return;
+    keys.delete(key);
+    // Drop empty buckets so an invalidated contract leaves no residue.
+    if (keys.size === 0) index.delete(contractId);
+  });
+
+  // Every reset*Cache() helper calls flushAll(); start the index over too.
+  cache.on("flush", () => index.clear());
+
+  return cache;
+}
+
 export const WHITELIST_TTL = config.whitelistCacheTtlS;
-export const whitelistCache = new NodeCache({
+export const whitelistCache = createContractIndexedCache({
   stdTTL: WHITELIST_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -29,7 +90,7 @@ export interface BuildTxPayload {
 }
 
 export const CLAIM_AUTO_RELEASE_TTL = config.claimAutoReleaseCacheTtlS;
-export const claimAutoReleaseCache = new NodeCache({
+export const claimAutoReleaseCache = createContractIndexedCache({
   stdTTL: CLAIM_AUTO_RELEASE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -73,7 +134,7 @@ export function resetTxStatusCache(): void {
 }
 
 export const BUILD_TX_CACHE_TTL = config.buildTxCacheTtlS;
-export const buildTxCache = new NodeCache({
+export const buildTxCache = createContractIndexedCache({
   stdTTL: BUILD_TX_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -93,7 +154,7 @@ export function buildTxCacheKey(
 }
 
 export const TIME_REMAINING_CACHE_TTL = config.timeRemainingCacheTtlS;
-export const timeRemainingCache = new NodeCache({
+export const timeRemainingCache = createContractIndexedCache({
   stdTTL: TIME_REMAINING_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -105,7 +166,7 @@ export function resetTimeRemainingCache(): void {
 }
 
 export const PARTIAL_RELEASE_CACHE_TTL = config.partialReleaseCacheTtlS;
-export const partialReleaseCache = new NodeCache({
+export const partialReleaseCache = createContractIndexedCache({
   stdTTL: PARTIAL_RELEASE_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -121,7 +182,7 @@ export function resetPartialReleaseCache(): void {
 // ---------------------------------------------------------------------------
 
 export const FEE_PREVIEW_CACHE_TTL = config.feePreviewCacheTtlS;
-export const feePreviewCache = new NodeCache({
+export const feePreviewCache = createContractIndexedCache({
   stdTTL: FEE_PREVIEW_CACHE_TTL,
   useClones: false,
   maxKeys: config.cacheMaxKeys,
@@ -134,24 +195,19 @@ export function resetFeePreviewCache(): void {
 
 /**
  * Drop every cached value that an indexed event may have changed for one
- * contract (#934). All per-contract caches use a `<contractId>:` key prefix;
- * the whitelist cache is keyed by the bare contract id and needs its own delete.
+ * contract (#934, #1095). The per-contract caches are keyed by
+ * `<contractId>:…` (the whitelist cache by the bare contract id) and keep a
+ * `contractId -> keys` index, so this is a map lookup plus targeted deletes —
+ * never a `cache.keys()` scan of every entry.
  */
 export function invalidateContractCaches(contractId: string): void {
-  const prefix = `${contractId}:`;
-  const prefixedCaches = [
-    claimAutoReleaseCache,
-    buildTxCache,
-    timeRemainingCache,
-    partialReleaseCache,
-    feePreviewCache,
-  ];
-  for (const cache of prefixedCaches) {
-    for (const key of cache.keys()) {
-      if (key.startsWith(prefix)) cache.del(key);
-    }
+  for (const [cache, index] of contractKeyIndexes) {
+    const keys = index.get(contractId);
+    if (!keys || keys.size === 0) continue;
+    // Copy first: `cache.del()` mutates the indexed set through the `del`
+    // event handler above.
+    for (const key of [...keys]) cache.del(key);
   }
-  whitelistCache.del(contractId);
 }
 
 /**
@@ -176,21 +232,17 @@ export function partialReleaseCacheKey(
 /**
  * Time bound (seconds) on unsigned transactions handed to the frontend. The
  * user still has to review and sign in their wallet, so 30s routinely
- * produced txTOO_LATE. Clamped to 120–300s.
+ * produced txTOO_LATE. Validated at startup against the 120–300 s bounds
+ * instead of being clamped silently (#1094).
  */
-export const UNSIGNED_TX_TIMEOUT_S = Math.min(
-  300,
-  Math.max(120, parseInt(process.env.UNSIGNED_TX_TIMEOUT_S || "180", 10) || 180),
-);
+export const UNSIGNED_TX_TIMEOUT_S = config.unsignedTxTimeoutS;
 
 /**
  * A cached unsigned XDR is only served while at least this many seconds of
- * its time bound remain; otherwise a fresh one is built.
+ * its time bound remain; otherwise a fresh one is built. Read from the
+ * centrally validated config (#1094).
  */
-const parsedMinRemaining = parseInt(process.env.UNSIGNED_TX_MIN_REMAINING_S || "20", 10);
-export const UNSIGNED_TX_MIN_REMAINING_S = Number.isNaN(parsedMinRemaining)
-  ? 20
-  : Math.max(0, parsedMinRemaining);
+export const UNSIGNED_TX_MIN_REMAINING_S = config.unsignedTxMinRemainingS;
 
 interface CachedUnsignedXdr extends BuildTxPayload {
   /** Unix seconds: the transaction's timeBounds.maxTime. */

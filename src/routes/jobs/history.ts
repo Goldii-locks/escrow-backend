@@ -15,6 +15,7 @@ import type { RequestWithValidatedQuery } from "./shared.js";
 import type { EventDbRow } from "../../indexer/db.js";
 import type { HistoryQuery } from "../../schemas/jobs.js";
 import { formatError } from "../../utils/format-error.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 
 const router = Router();
 
@@ -63,6 +64,7 @@ router.get(
   validate(historyQuerySchema, "query", (req) =>
     logger.warn("Invalid history query", { query: req.query }),
   ),
+  requireKnownContract(),
   (req: Request, res: Response) => {
     try {
       const contractId = req.params.contractId as string;

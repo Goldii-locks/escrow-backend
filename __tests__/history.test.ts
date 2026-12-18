@@ -187,14 +187,32 @@ describe("GET /api/jobs/:contractId/history – HTTP", () => {
     expect(res.body.data.limit).toBeDefined();
   });
 
-  it("returns empty events array for unknown contract", async () => {
+  // #1091: a contract this deployment does not serve is rejected before the
+  // query runs; a served contract with no indexed events still pages empty.
+  it("returns 404 for a contract this deployment does not serve (#1091)", async () => {
     const res = await request(app)
       .get(`/api/jobs/${validContractId(99)}/history?includeTotal=true`)
-      .expect(200);
+      .expect(404);
 
-    expect(res.body.success).toBe(true);
-    expect(res.body.data.events).toHaveLength(0);
-    expect(res.body.data.total).toBe(0);
+    expect(res.body).toEqual({ success: false, error: "Contract not found" });
+  });
+
+  it("returns empty events array for a served contract with no events", async () => {
+    const cid = validContractId(98);
+    const original = process.env.CONTRACT_ID;
+    process.env.CONTRACT_ID = cid;
+    try {
+      const res = await request(app)
+        .get(`/api/jobs/${cid}/history?includeTotal=true`)
+        .expect(200);
+
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.events).toHaveLength(0);
+      expect(res.body.data.total).toBe(0);
+    } finally {
+      if (original === undefined) delete process.env.CONTRACT_ID;
+      else process.env.CONTRACT_ID = original;
+    }
   });
 
   it("returns events in chronological order", async () => {
