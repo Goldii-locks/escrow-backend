@@ -185,6 +185,11 @@ export const contractMilestoneParamsSchema = z.object({
   index: milestoneIndexSchema,
 });
 
+/** Route params: /drafts/:id — the id must be a v4 UUID (#1117). */
+export const draftIdParamsSchema = z.object({
+  id: z.string().uuid({ message: "id must be a valid UUID" }),
+});
+
 const BUILD_TX_U32_MAX = 4294967295;
 
 // i128/u64 values must be decimal strings so they reach the XDR unrounded:

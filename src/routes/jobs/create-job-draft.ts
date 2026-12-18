@@ -11,6 +11,9 @@ import {
   maskAddress,
   saveJobDraft,
   getJobDraftById,
+  validate,
+  draftIdParamsSchema,
+  truncateForLog,
 } from "./shared.js";
 import type {
   CreateJobDraftBody,
@@ -143,12 +146,16 @@ router.post(
 );
 
 // ---------------------------------------------------------------------------
-// GET /api/jobs/drafts/:id – fetch a persisted job draft by ID (#667)
+// GET /api/jobs/drafts/:id – fetch a persisted job draft by ID (#667, #1117)
 // ---------------------------------------------------------------------------
 
 router.get(
   "/drafts/:id",
   createJobDraftSecurityHeaders,
+  createJobDraftRateLimit,
+  validate(draftIdParamsSchema, "params", (req) =>
+    logger.warn("Invalid draft id provided", { id: truncateForLog(req.params.id) }),
+  ),
   (req: Request, res: Response) => {
     const id = req.params.id as string;
     try {
