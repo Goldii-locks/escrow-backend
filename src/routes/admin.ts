@@ -1,17 +1,24 @@
 import { Router } from "express";
 import { randomUUID } from "crypto";
 import { requireAdmin } from "../middleware/adminAuth.js";
+import { auditAction } from "../middleware/audit.js";
 import {
   getIndexerStatusData,
   getSubscriptions,
+  getSubscriptionById,
+  rotateSigningSecret,
   getActiveSubscriptions,
   getDisabledSubscriptions,
+  getAdminJobs,
 } from "../indexer/db.js";
 import { getIndexerUptimeSeconds } from "../indexer/status.js";
 import { getLatestReconciliationResults } from "../indexer/reconciliation.js";
 import {
+  DELIVERY_STATUSES,
   getDeadDeliveries,
+  getSubscriptionDeliveries,
   getFailedDeliveryCount,
+  replayWebhookDeliveries,
 } from "../indexer/webhook-delivery.js";
 import {
   fetchHistoricalEvents,
@@ -30,8 +37,9 @@ import {
   getAllContracts,
   registerContract,
   deregisterContract,
+  getAdminAuditLogs,
 } from "../indexer/db.js";
-import { sendSuccess } from "../utils/api-response.js";
+import { sendError, sendSuccess } from "../utils/api-response.js";
 import logger from "../utils/logger.js";
 import { formatError } from "../utils/format-error.js";
 import { collectIndexerMetrics } from "../indexer/indexer_metrics_collector.js";
@@ -51,36 +59,26 @@ type BackfillJob = HistoricalImportResult & {
 let backfillJob: BackfillJob | null = null;
 let backfillStarting = false;
 
-router.post("/backfill", async (req, res) => {
-  const body = req.body as Record<string, unknown> | undefined;
-  const startLedger = body?.startLedger;
-  const endLedger = body?.endLedger;
-  const contractId = body?.contractId;
+const backfillBodySchema = z
+  .object({
+    startLedger: z.number().int().positive(),
+    endLedger: z.number().int().positive(),
+    contractId: contractIdSchema.optional(),
+  })
+  .refine((d) => d.endLedger >= d.startLedger, {
+    message: "endLedger must be greater than or equal to startLedger",
+  });
 
-  if (
-    typeof startLedger !== "number" ||
-    !Number.isInteger(startLedger) ||
-    typeof endLedger !== "number" ||
-    !Number.isInteger(endLedger)
-  ) {
-    return res.status(400).json({
-      success: false,
-      error: "startLedger and endLedger must be integers",
-    });
-  }
-
-  if (
-    contractId !== undefined &&
-    (typeof contractId !== "string" || contractId.trim().length === 0)
-  ) {
-    return res.status(400).json({
-      success: false,
-      error: "contractId must be a non-empty string",
-    });
-  }
+router.post("/backfill", validate(backfillBodySchema, "body"), async (req, res) => {
+  auditAction(req, res, "backfill", () => (req.body?.contractId as string) || "all", () => req.body);
+  const { startLedger, endLedger, contractId } = req.body as {
+    startLedger: number;
+    endLedger: number;
+    contractId?: string;
+  };
 
   if (backfillStarting || backfillJob?.status === "running") {
-    return res.status(409).json({ success: false, error: "A backfill is already running" });
+    return sendError(res, 409, "A backfill is already running");
   }
 
   backfillStarting = true;
@@ -88,7 +86,7 @@ router.post("/backfill", async (req, res) => {
     const chainHead = await getLatestLedgerSequence();
     const validation = validateHistoricalRange(startLedger, endLedger, chainHead);
     if (!validation.valid) {
-      return res.status(400).json({ success: false, error: validation.error });
+      return sendError(res, 400, validation.error ?? "Invalid ledger range");
     }
 
     const job: BackfillJob = {
@@ -96,7 +94,7 @@ router.post("/backfill", async (req, res) => {
       status: "running",
       startLedger,
       endLedger,
-      ...(typeof contractId === "string" ? { contractId } : {}),
+      ...(contractId !== undefined ? { contractId } : {}),
       eventsFound: 0,
       eventsImported: 0,
     };
@@ -119,22 +117,16 @@ router.post("/backfill", async (req, res) => {
       },
     );
 
-    return res.status(202).json({ success: true, data: job });
+    return sendSuccess(res, job, { status: 202 });
   } catch {
-    return res.status(503).json({
-      success: false,
-      error: "Unable to validate backfill range",
-    });
+    return sendError(res, 503, "Unable to validate backfill range");
   } finally {
     backfillStarting = false;
   }
 });
 
 router.get("/backfill", (_req, res) => {
-  res.json({
-    success: true,
-    data: backfillJob ?? { status: "idle" },
-  });
+  sendSuccess(res, backfillJob ?? { status: "idle" });
 });
 
 const registerContractBodySchema = z.object({
@@ -148,47 +140,49 @@ const contractParamSchema = z.object({
 });
 
 router.get("/contracts", (_req, res) => {
-  const contracts = getAllContracts();
-  res.json({
-    success: true,
-    contracts: contracts.map((c) => ({
-      contractId: c.contract_id,
-      label: c.label,
-      active: Boolean(c.active),
-      registered_at: c.registered_at,
-      lastLedgerSequence: c.last_ledger_sequence,
-      startLedger: c.start_ledger,
-    })),
-  });
+  const contracts = getAllContracts().map((c) => ({
+    contractId: c.contract_id,
+    label: c.label,
+    active: Boolean(c.active),
+    registered_at: c.registered_at,
+    lastLedgerSequence: c.last_ledger_sequence,
+    startLedger: c.start_ledger,
+  }));
+  // Deprecated: top-level `contracts` is kept alongside `data` (#874).
+  sendSuccess(res, contracts, { legacy: { contracts } });
 });
 
 router.post("/contracts", validate(registerContractBodySchema, "body"), (req, res) => {
+  auditAction(req, res, "register_contract", () => req.body?.contractId, () => req.body);
   const { contractId, label, startLedger } = req.body as {
     contractId: string;
     label?: string;
     startLedger?: number;
   };
   registerContract(contractId, label, startLedger);
-  res.status(201).json({
-    success: true,
-    message: "Contract registered successfully",
-    contract: {
-      contractId,
-      label: label ?? null,
-      active: true,
-      startLedger: startLedger ?? 0,
-    },
+  const contract = {
+    contractId,
+    label: label ?? null,
+    active: true,
+    startLedger: startLedger ?? 0,
+  };
+  // Deprecated: top-level `message`/`contract` are kept alongside `data` (#874).
+  sendSuccess(res, contract, {
+    status: 201,
+    legacy: { message: "Contract registered successfully", contract },
   });
 });
 
 router.delete("/contracts/:contractId", validate(contractParamSchema, "params"), (req, res) => {
+  auditAction(req, res, "deregister_contract", () => req.params?.contractId, () => req.params);
   const { contractId } = req.params as { contractId: string };
   deregisterContract(contractId);
-  res.json({
-    success: true,
-    message: "Contract deregistered successfully",
-    contractId,
-  });
+  // Deprecated: top-level `message`/`contractId` are kept alongside `data` (#874).
+  sendSuccess(
+    res,
+    { contractId },
+    { legacy: { message: "Contract deregistered successfully", contractId } },
+  );
 });
 
 /**
@@ -239,25 +233,191 @@ router.get("/indexer-status", async (_req, res) => {
 // including the ones that were auto-disabled after repeated delivery
 // failures (#701).
 router.get("/webhook-subscriptions", (_req, res) => {
-  res.json({
-    success: true,
+  const data = {
     subscriptions: getSubscriptions(),
     active: getActiveSubscriptions(),
     disabled: getDisabledSubscriptions(),
-  });
+  };
+  // Deprecated: the same keys are kept at the top level alongside `data` (#874).
+  sendSuccess(res, data, { legacy: data });
 });
+
+/** Hide credentials that integrators put in webhook URL query strings. */
+function maskUrlQuery(url: string): string {
+  const i = url.indexOf("?");
+  return i === -1 ? url : `${url.slice(0, i)}?***`;
+}
+
+// POST /api/admin/webhook-subscriptions/:id/rotate-secret - replace the
+// subscription's delivery signing secret and return the new one, once
+// (#1140). This is also how subscriptions created before signing existed
+// obtain their secret. The secret is never logged or audited.
+router.post("/webhook-subscriptions/:id/rotate-secret", (req, res) => {
+  const id = Number(req.params.id);
+  const subscription = Number.isInteger(id) && id > 0 ? getSubscriptionById(id) : undefined;
+  auditAction(req, res, "rotate_webhook_signing_secret", () => (subscription ? id : null), {});
+  if (!subscription) {
+    return sendError(res, 404, "Webhook subscription not found");
+  }
+  try {
+    const signingSecret = rotateSigningSecret(id);
+    sendSuccess(res, { subscription_id: id, signing_secret: signingSecret });
+  } catch (err) {
+    logger.error("Failed to rotate webhook signing secret", { error: formatError(err) });
+    res.status(500).json({ success: false, error: "Internal server error" });
+  }
+});
+
+// GET /api/admin/webhook-subscriptions/:id/deliveries - one subscription's
+// delivery attempts, newest first, keyset-paginated on the delivery id (#941).
+router.get("/webhook-subscriptions/:id/deliveries", (req, res) => {
+  const id = Number(req.params.id);
+  const subscription = Number.isInteger(id) && id > 0 ? getSubscriptionById(id) : undefined;
+  if (!subscription) {
+    return sendError(res, 404, "Webhook subscription not found");
+  }
+
+  const status = typeof req.query.status === "string" ? req.query.status : undefined;
+  if (status && !(DELIVERY_STATUSES as readonly string[]).includes(status)) {
+    return sendError(res, 400, `status must be one of ${DELIVERY_STATUSES.join(", ")}`);
+  }
+  const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    return sendError(res, 400, "limit must be an integer between 1 and 200");
+  }
+  const before = req.query.before === undefined ? undefined : Number(req.query.before);
+  if (before !== undefined && (!Number.isInteger(before) || before < 1)) {
+    return sendError(res, 400, "before must be a positive integer");
+  }
+
+  try {
+    // Fetch one extra row to know whether another page exists.
+    const rows = getSubscriptionDeliveries(id, { status, limit: limit + 1, before });
+    const deliveries = rows.slice(0, limit);
+    const data = {
+      subscription: {
+        id: subscription.id,
+        contract_id: subscription.contract_id,
+        webhook_url: maskUrlQuery(subscription.webhook_url),
+        consecutive_failures: subscription.consecutive_failures,
+        disabled_at: subscription.disabled_at,
+        last_error: subscription.last_error,
+      },
+      deliveries,
+      nextBefore: rows.length > limit ? deliveries[deliveries.length - 1].id : null,
+    };
+    // Deprecated: the same keys are kept at the top level alongside `data` (#874).
+    sendSuccess(res, data, { legacy: data });
+  } catch (err) {
+    logger.error("Failed to list webhook deliveries", { error: formatError(err) });
+    sendError(res, 500, "Internal server error");
+  }
+});
+
+// POST /api/admin/webhook-deliveries/replay - reset dead (or matching)
+// deliveries back to retryable, since otherwise the only recovery from a
+// receiver outage of more than WEBHOOK_MAX_DELIVERY_ATTEMPTS/
+// WEBHOOK_RETRY_MAX_AGE_DAYS is hand-editing SQLite (#857).
+const replayDeliveriesBodySchema = z
+  .object({
+    ids: z.array(z.number().int().positive()).min(1).optional(),
+    subscription_id: z.number().int().positive().optional(),
+    status: z.literal("dead").optional(),
+    since: z.number().int().nonnegative().optional(),
+  })
+  .refine(
+    (body) =>
+      (body.ids && body.ids.length > 0) ||
+      body.subscription_id !== undefined ||
+      body.status !== undefined ||
+      body.since !== undefined,
+    {
+      message:
+        "Provide either ids, or at least one filter field (subscription_id, status, since)",
+    },
+  );
+
+router.post(
+  "/webhook-deliveries/replay",
+  validate(replayDeliveriesBodySchema, "body"),
+  (req, res) => {
+    const { ids, subscription_id, status, since } = req.body as {
+      ids?: number[];
+      subscription_id?: number;
+      status?: "dead";
+      since?: number;
+    };
+    try {
+      const queued = replayWebhookDeliveries({
+        ids,
+        subscriptionId: subscription_id,
+        status,
+        since,
+      });
+      sendSuccess(res, { queued });
+    } catch (err) {
+      logger.error("Failed to replay webhook deliveries", { error: formatError(err) });
+      res.status(500).json({ success: false, error: "Internal server error" });
+    }
+  },
+);
 
 router.get("/metrics", (_req, res) => {
   try {
     const metrics = collectIndexerMetrics();
-    res.json({ success: true, metrics });
+    // Deprecated: top-level `metrics` is kept alongside `data` (#874).
+    sendSuccess(res, metrics, { legacy: { metrics } });
   } catch (err) {
     logger.error("admin metrics endpoint failed to collect metrics", {
       error: formatError(err),
     });
-    res
-      .status(500)
-      .json({ success: false, error: "Failed to collect indexer metrics" });
+    sendError(res, 500, "Failed to collect indexer metrics");
+  }
+});
+
+
+router.get("/jobs", (req, res) => {
+  const status = typeof req.query.status === "string" ? req.query.status : undefined;
+  const cursor = typeof req.query.cursor === "string" ? req.query.cursor : undefined;
+  const limit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : undefined;
+  if (status && !["disputed", "active", "completed"].includes(status)) {
+    return sendError(res, 400, "status must be disputed, active, or completed");
+  }
+  try {
+    const result = getAdminJobs({ status: status as "disputed" | "active" | "completed" | undefined, cursor, limit });
+    // Deprecated: the same keys are kept at the top level alongside `data` (#874).
+    sendSuccess(res, result, { legacy: { ...result } });
+  } catch (err) {
+    logger.error("Failed to list admin jobs", { error: formatError(err) });
+    sendError(res, 500, "Internal server error");
+  }
+});
+
+// POST /api/admin/undecodable-events/retry - re-decode events that were parked
+// after a decoder failure, now that a fix is deployed (#933).
+router.post("/undecodable-events/retry", async (_req, res) => {
+  try {
+    const { retryUndecodableEvents } = await import("../indexer/poller.js");
+    const result = await retryUndecodableEvents();
+    res.json({ success: true, ...result });
+  } catch (err) {
+    logger.error("Failed to retry undecodable events", { error: formatError(err) });
+    res.status(500).json({ success: false, error: "Internal server error" });
+  }
+});
+
+router.get("/audit-log", (req, res) => {
+  const limit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : undefined;
+  const before = typeof req.query.before === "string" ? req.query.before : undefined;
+  try {
+    const entries = getAdminAuditLogs({
+      limit: typeof limit === "number" && Number.isFinite(limit) ? limit : undefined,
+      before,
+    });
+    res.json({ success: true, entries, auditLog: entries, logs: entries });
+  } catch (err) {
+    logger.error("Failed to list admin audit log", { error: formatError(err) });
+    res.status(500).json({ success: false, error: "Internal server error" });
   }
 });
 
