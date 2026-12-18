@@ -1,32 +1,62 @@
 import Database from "better-sqlite3";
+import { randomBytes } from "crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs";
 import NodeCache from "node-cache";
 import logger from "../utils/logger.js";
+import { config } from "../config.js";
+import { safeCacheSet } from "../utils/cache.js";
+import { redactWebhookUrl } from "../utils/log-redaction.js";
 import {
   getSqliteSchemaManagerFailureMonitor,
 } from "./sqlite_schema_manager.js";
+import {
+  PLATFORM_STATS_SCHEMA,
+  affectsPlatformStats,
+  deleteEventsWithStats,
+  readPlatformTotals,
+  rebuildPlatformStats,
+  refreshPlatformStats,
+  type PlatformTotals,
+} from "./platform-stats.js";
+import { jobStateCache, invalidateJobState } from "./job-state-cache.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let dbInstance: Database.Database | null = null;
+let dbFilePath: string | null = null;
+let lastPreMigrationBackupPath: string | null = null;
+
+const MAX_PRE_MIGRATION_BACKUPS = 2;
+
+export function resolveDbFilePath(): string {
+  if (dbFilePath) return dbFilePath;
+  dbFilePath = process.env.DB_PATH || path.join(__dirname, "../../data/escrow.db");
+  return dbFilePath;
+}
 
 export function getDb(): Database.Database {
   if (dbInstance) return dbInstance;
 
-  const dbPath = process.env.DB_PATH || path.join(__dirname, "../../data/escrow.db");
+  const dbPath = resolveDbFilePath();
   const dataDir = path.dirname(dbPath);
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
   dbInstance = new Database(dbPath);
+  // Must precede table creation to take effect on a new file (#871).
+  dbInstance.pragma("auto_vacuum = INCREMENTAL");
   dbInstance.pragma("journal_mode = WAL");
   return dbInstance;
 }
 
-export function setDb(newDb: Database.Database) {
+// For tests - allows injecting an in-memory db
+export function setDb(newDb: Database.Database, filePath?: string | null) {
   dbInstance = newDb;
+  if (filePath !== undefined) {
+    dbFilePath = filePath;
+  }
 }
 
 /**
@@ -38,15 +68,69 @@ export function setDb(newDb: Database.Database) {
  * lets test teardown release it.
  */
 export function closeDb(): void {
-  if (!dbInstance) return;
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch (err) {
+      logger.warn("Failed to close database connection", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      dbInstance = null;
+    }
+  }
+  dbFilePath = null;
+  lastPreMigrationBackupPath = null;
+}
+
+export function getLastPreMigrationBackupPath(): string | null {
+  return lastPreMigrationBackupPath;
+}
+
+function prunePreMigrationBackups(dbPath: string): void {
   try {
-    dbInstance.close();
+    const dir = path.dirname(dbPath);
+    const base = path.basename(dbPath);
+    const backups = fs
+      .readdirSync(dir)
+      .filter((name) => name.startsWith(`${base}.pre-v`) && name.endsWith(".bak"))
+      .map((name) => {
+        const full = path.join(dir, name);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const stale of backups.slice(MAX_PRE_MIGRATION_BACKUPS)) {
+      fs.rmSync(stale.full, { force: true });
+    }
   } catch (err) {
-    logger.warn("Failed to close database connection", {
+    logger.warn("Failed to prune pre-migration backups", {
       error: err instanceof Error ? err.message : String(err),
     });
-  } finally {
-    dbInstance = null;
+  }
+}
+
+function createPreMigrationBackup(database: Database.Database, nextVersion: number): void {
+  const dbPath = resolveDbFilePath();
+  if (!dbPath || dbPath === ":memory:" || path.basename(dbPath) === ":memory:") {
+    return;
+  }
+  const backupPath = `${dbPath}.pre-v${nextVersion}.bak`;
+  try {
+    // Synchronous snapshot: better-sqlite3's backup() is async and would race
+    // the migrations it is meant to protect.
+    fs.writeFileSync(backupPath, database.serialize());
+    lastPreMigrationBackupPath = backupPath;
+    logger.info("Created pre-migration SQLite backup", {
+      backupPath,
+      nextVersion,
+    });
+    prunePreMigrationBackups(dbPath);
+  } catch (err) {
+    logger.warn("Failed to create pre-migration SQLite backup", {
+      backupPath,
+      nextVersion,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -57,6 +141,7 @@ const JOBS_BY_WALLET_CACHE_TTL_S = parseInt(
 const jobsByWalletCache = new NodeCache({
   stdTTL: JOBS_BY_WALLET_CACHE_TTL_S,
   useClones: false,
+  maxKeys: config.cacheMaxKeys,
 });
 const inFlightJobsByWalletRequests = new Map<string, Promise<PaginatedJobs>>();
 
@@ -104,7 +189,15 @@ function extractAddressesFromEvents(events: EventRow[]): string[] {
       type === "dispute_resolved" ||
       type === "partial_release" ||
       type === "approved" ||
-      type === "delivered"
+      type === "delivered" ||
+      type === "add_milestone" ||
+      type === "ms_add" ||
+      type === "milestone_add" ||
+      type === "milestone_added" ||
+      type === "reduce_milestone" ||
+      type === "ms_reduce" ||
+      type === "milestone_reduce" ||
+      type === "milestone_reduced"
     ) {
       try {
         const data = JSON.parse(ev.dataJson) as Record<string, unknown>;
@@ -562,7 +655,172 @@ const MIGRATIONS: Migration[] = [
         ON undecodable_events (ledger_sequence);
     `,
   },
+  {
+    version: 20,
+    description: "composite events index for keyset history paging (#932)",
+    up: (database) => {
+      const eventsTable = database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'")
+        .get();
+      if (eventsTable) {
+        database.exec(`
+          CREATE INDEX IF NOT EXISTS idx_events_contract_ledger_id
+            ON events (contract_id, ledger_sequence, id);
+        `);
+      }
+    },
+  },
+  {
+    version: 21,
+    description: "add topics_json column to events (#930)",
+    up: "ALTER TABLE events ADD COLUMN topics_json TEXT;",
+  },
+  {
+    version: 22,
+    description: "add checked_at index on reconciliation_results for retention cleanup (#925)",
+    up: (database) => {
+      // reconciliation_results was created in migration 10; guard in case the
+      // schema_migrations table was pre-populated without the matching DDL.
+      const tableExists = database
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconciliation_results'"
+        )
+        .get();
+      if (!tableExists) return;
+      database.exec(
+        "CREATE INDEX IF NOT EXISTS idx_reconciliation_checked_at ON reconciliation_results (checked_at);"
+      );
+    },
+  },
+  {
+    version: 23,
+    description: "admin_audit_log table for auditing administrative actions (#928)",
+    up: `
+      CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        key_index INTEGER NOT NULL,
+        request_id TEXT,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT,
+        params_json TEXT,
+        status INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_log_at
+        ON admin_audit_log (at);
+    `,
+  },
+  {
+    version: 24,
+    description: "create job_summary table and backfill milestone counts (#889)",
+    up: (database) => {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS job_summary (
+          contract_id TEXT PRIMARY KEY,
+          milestone_count INTEGER NOT NULL DEFAULT 0,
+          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+      backfillJobSummary(database);
+    },
+  },
+  {
+    version: 25,
+    description: "add filters_json column to webhook_subscriptions (#1041)",
+    // Granular per-subscription delivery filters (`milestone_index`, `party`).
+    // webhook_subscriptions is created by the bootstrap block in
+    // runMigrations(), not by a migration, so guard on the existing columns
+    // and add only what is missing.
+    up: (database) => {
+      const columns = new Set(
+        (
+          database.prepare("PRAGMA table_info(webhook_subscriptions)").all() as {
+            name: string;
+          }[]
+        ).map((c) => c.name),
+      );
+      if (!columns.has("filters_json")) {
+        database.exec("ALTER TABLE webhook_subscriptions ADD COLUMN filters_json TEXT");
+      }
+    },
+  },
+  {
+    version: 26,
+    description: "create email_subscriptions table (#1044)",
+    // Unauthenticated, per-contract email notifications with double opt-in.
+    // A row starts unconfirmed; the confirmation token flips `confirmed` and
+    // the unsubscribe token deletes the row in one click. `event_types` holds a
+    // JSON array of the public notification labels (or ["*"]).
+    up: `
+      CREATE TABLE IF NOT EXISTS email_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        contract_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        event_types TEXT NOT NULL DEFAULT '*',
+        confirmed INTEGER NOT NULL DEFAULT 0,
+        confirmation_token TEXT NOT NULL UNIQUE,
+        unsubscribe_token TEXT NOT NULL UNIQUE,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        confirmed_at DATETIME,
+        unsubscribed_at DATETIME,
+        UNIQUE(contract_id, email)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_subscriptions_contract
+        ON email_subscriptions (contract_id);
+
+      CREATE INDEX IF NOT EXISTS idx_email_subscriptions_email
+        ON email_subscriptions (email);
+
+      CREATE INDEX IF NOT EXISTS idx_email_subscriptions_confirmed
+        ON email_subscriptions (confirmed);
+    `,
+  },
+  {
+    version: 27,
+    description: "create webhook_signing_secrets table and back-fill a secret per subscription (#1140)",
+    // One HMAC secret per subscription for signing event deliveries. It lives
+    // in its own table, not as a webhook_subscriptions column, so the many
+    // `SELECT * FROM webhook_subscriptions` listings can never return it.
+    // Existing subscriptions get a fresh secret here; their owners obtain it
+    // through the admin rotate-secret endpoint.
+    up: (database) => {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS webhook_signing_secrets (
+          subscription_id INTEGER PRIMARY KEY,
+          secret TEXT NOT NULL,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+      const ids = database
+        .prepare(
+          `SELECT id FROM webhook_subscriptions
+           WHERE id NOT IN (SELECT subscription_id FROM webhook_signing_secrets)`,
+        )
+        .all() as { id: number }[];
+      const insert = database.prepare(
+        "INSERT INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)",
+      );
+      for (const { id } of ids) insert.run(id, generateSigningSecret());
+    },
+  },
+  {
+    version: 28,
+    description: "create platform_stats table and backfill it from events (#1085)",
+    up: (database) => {
+      database.exec(PLATFORM_STATS_SCHEMA);
+      rebuildPlatformStats(database);
+    },
+  },
 ];
+
+/** A new random webhook signing secret: 32 bytes, hex-encoded (#1140). */
+function generateSigningSecret(): string {
+  return randomBytes(32).toString("hex");
+}
 
 /** Index names created by the SQLite schema manager lookup-index migration (#259). */
 /**
@@ -739,6 +997,24 @@ export function runMigrations(
 
   try {
   const database = getDb();
+  lastPreMigrationBackupPath = null;
+
+  // Snapshot the database before any pending migration touches it. This runs
+  // outside the migration transaction so the backup holds the committed,
+  // pre-migration state.
+  const hasMigrationsTable = database
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
+    .get();
+  const pendingBeforeRun = MIGRATIONS.filter(
+    (migration) =>
+      !hasMigrationsTable ||
+      !database
+        .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")
+        .get(migration.version),
+  );
+  if (pendingBeforeRun.length > 0) {
+    createPreMigrationBackup(database, pendingBeforeRun[0].version);
+  }
 
   const runAll = database.transaction(() => {
   // Bootstrap: create the migrations tracking table if it doesn't exist yet
@@ -756,6 +1032,12 @@ export function runMigrations(
       event_types TEXT NOT NULL DEFAULT '*',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(contract_id, webhook_url)
+    );
+
+    CREATE TABLE IF NOT EXISTS job_summary (
+      contract_id TEXT PRIMARY KEY,
+      milestone_count INTEGER NOT NULL DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
 
@@ -911,6 +1193,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     "data_json",
     "created_at",
     "event_id",
+    "topics_json",
   ],
   indexer_state: ["key", "value"],
   monitored_contracts: [
@@ -1124,7 +1407,7 @@ export function getLastIndexedLedger(): number {
   const row = db
     .prepare("SELECT value FROM indexer_state WHERE key = 'last_ledger_sequence'")
     .get();
-  return row ? parseInt((row as any).value, 10) : 0;
+  return row ? parseInt((row as { value: string }).value, 10) : 0;
 }
 
 /**
@@ -1409,8 +1692,8 @@ export function insertEvent(
   const tx = db.transaction(() => {
     const stmt = db.prepare(`
       INSERT OR IGNORE INTO events
-      (contract_id, event_type, ledger_sequence, timestamp, data_json, event_id, tx_hash)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      (contract_id, event_type, ledger_sequence, timestamp, data_json, event_id, tx_hash, topics_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const result = stmt.run(
       contractId,
@@ -1419,14 +1702,34 @@ export function insertEvent(
       timestamp,
       dataJson,
       eventId ?? `${contractId}:${ledgerSequence}:${eventType}`,
-      txHash
+      txHash,
+      null
     );
     if (result.changes > 0) {
       recordJobParticipants(db, contractId, eventType, dataJson);
+      updateJobSummaryOnEvent(db, contractId, eventType, dataJson);
+      if (affectsPlatformStats(eventType)) refreshPlatformStats(db, [contractId]);
     }
     return result.changes > 0;
   });
-  return tx();
+  const inserted = tx();
+  if (inserted) {
+    const affected = extractAddressesFromEvents([
+      { contractId, eventType, ledgerSequence, timestamp, dataJson },
+    ]);
+    if (affected.length > 0) {
+      invalidateJobsByWalletCache(affected);
+    } else {
+      const participants = db
+        .prepare("SELECT address FROM job_participants WHERE contract_id = ?")
+        .all(contractId) as Array<{ address: string }>;
+      if (participants.length > 0) {
+        invalidateJobsByWalletCache(participants.map((p) => p.address));
+      }
+    }
+    invalidateJobState(contractId);
+  }
+  return inserted;
 }
 
 export interface EventRow {
@@ -1443,13 +1746,28 @@ export interface EventRow {
    * indexed before the column existed.
    */
   txHash?: string | null;
+  /**
+   * JSON array of decoded extra topics (topic[1..]) (#930). `null` for rows
+   * indexed before migration 20 — historical topics were never stored and
+   * cannot be recovered from the database.
+   */
+  topicsJson?: string | null;
+}
+
+interface CachedJobSnapshot {
+  milestones?: Array<unknown> | number;
+  milestoneCount?: number;
+  milestone_count?: number;
+  client?: string;
+  freelancer?: string;
+  arbiter?: string;
 }
 
 /**
  * Extracts wallet participants from an event if it is an init/initialized event,
  * and inserts them into the job_participants table.
  */
-function recordJobParticipants(
+export function recordJobParticipants(
   db: import("better-sqlite3").Database,
   contractId: string,
   eventType: string,
@@ -1481,6 +1799,244 @@ function recordJobParticipants(
 }
 
 /**
+ * Updates or sets the stored milestone count in the job_summary table for a contract.
+ */
+export function setJobSummaryMilestoneCount(
+  contractId: string,
+  count: number,
+  db?: Database.Database,
+): void {
+  const database = db ?? getDb();
+  const safeCount = Math.max(0, Math.floor(count));
+  database
+    .prepare(
+      `INSERT INTO job_summary (contract_id, milestone_count, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(contract_id) DO UPDATE SET
+         milestone_count = excluded.milestone_count,
+         updated_at = excluded.updated_at`
+    )
+    .run(contractId, safeCount);
+}
+
+/**
+ * Reads summary info (milestone_count) for a contract from job_summary.
+ */
+export function getJobSummary(
+  contractId: string,
+  db?: Database.Database,
+): { contract_id: string; milestone_count: number } | null {
+  const database = db ?? getDb();
+  const row = database
+    .prepare("SELECT contract_id, milestone_count FROM job_summary WHERE contract_id = ?")
+    .get(contractId) as { contract_id: string; milestone_count: number } | undefined;
+  return row ?? null;
+}
+
+/**
+ * Rebuilds the milestone_count in job_summary for a contract deterministically
+ * from ordered indexed events, falling back to jobStateCache snapshots when
+ * initial events fell out of retention.
+ */
+export function rebuildJobSummaryForContract(
+  db: Database.Database,
+  contractId: string,
+): number {
+  const hasEventsTable = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'")
+    .get();
+  if (!hasEventsTable) return 0;
+
+  const rows = db
+    .prepare(
+      `SELECT event_type, data_json, ledger_sequence, id
+       FROM events
+       WHERE contract_id = ?
+       ORDER BY ledger_sequence ASC, id ASC`
+    )
+    .all(contractId) as Array<{
+      event_type: string;
+      data_json: string;
+      ledger_sequence: number;
+      id: number;
+    }>;
+
+  const cached = jobStateCache.get<CachedJobSnapshot>(contractId);
+  let snapshotCount: number | null = null;
+  if (cached) {
+    if (Array.isArray(cached.milestones)) {
+      snapshotCount = cached.milestones.length;
+    } else if (typeof cached.milestoneCount === "number" && Number.isFinite(cached.milestoneCount)) {
+      snapshotCount = Math.max(0, Math.floor(cached.milestoneCount));
+    } else if (typeof cached.milestone_count === "number" && Number.isFinite(cached.milestone_count)) {
+      snapshotCount = Math.max(0, Math.floor(cached.milestone_count));
+    }
+  }
+
+  const existingSummary = db
+    .prepare("SELECT milestone_count FROM job_summary WHERE contract_id = ?")
+    .get(contractId) as { milestone_count: number } | undefined;
+
+  let count = 0;
+  const hasInitInRows = rows.some((r) => {
+    const t = (r.event_type || "").toLowerCase();
+    return t === "init" || t === "initialized";
+  });
+
+  if (!hasInitInRows) {
+    if (snapshotCount !== null && snapshotCount > 0) {
+      count = snapshotCount;
+    } else if (existingSummary && existingSummary.milestone_count > 0) {
+      count = existingSummary.milestone_count;
+    }
+  }
+
+  for (const row of rows) {
+    const type = (row.event_type || "").toLowerCase();
+    let data: Record<string, unknown> | null = null;
+    try {
+      data = JSON.parse(row.data_json) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+
+    if (type === "init" || type === "initialized") {
+      if (data) {
+        const direct = data["milestone_count"];
+        if (typeof direct === "number" && Number.isFinite(direct)) {
+          count = Math.max(0, Math.floor(direct));
+        } else if (typeof direct === "string" && /^\d+$/.test(direct.trim())) {
+          count = parseInt(direct.trim(), 10);
+        } else if (Array.isArray(data["milestones"])) {
+          count = (data["milestones"] as unknown[]).length;
+        } else {
+          count = 0;
+        }
+      } else {
+        count = 0;
+      }
+    } else if (
+      type === "add_milestone" ||
+      type === "ms_add" ||
+      type === "milestone_add" ||
+      type === "milestone_added"
+    ) {
+      if (data && typeof data["milestone_count"] === "number" && Number.isFinite(data["milestone_count"])) {
+        count = Math.max(0, Math.floor(data["milestone_count"]));
+      } else if (data && typeof data["delta"] === "number" && Number.isFinite(data["delta"])) {
+        count = Math.max(0, count + Math.floor(data["delta"]));
+      } else if (data && Array.isArray(data["milestones"])) {
+        count = Math.max(0, count + (data["milestones"] as unknown[]).length);
+      } else {
+        count = Math.max(0, count + 1);
+      }
+    } else if (
+      type === "reduce_milestone" ||
+      type === "ms_reduce" ||
+      type === "milestone_reduce" ||
+      type === "milestone_reduced"
+    ) {
+      if (data && typeof data["milestone_count"] === "number" && Number.isFinite(data["milestone_count"])) {
+        count = Math.max(0, Math.floor(data["milestone_count"]));
+      } else if (data && typeof data["delta"] === "number" && Number.isFinite(data["delta"])) {
+        count = Math.max(0, count - Math.floor(data["delta"]));
+      } else {
+        count = Math.max(0, count - 1);
+      }
+    }
+  }
+
+  // Bounds safety: guard against negative counts
+  count = Math.max(0, count);
+
+  db.prepare(`
+    INSERT INTO job_summary (contract_id, milestone_count, updated_at)
+    VALUES (?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(contract_id) DO UPDATE SET
+      milestone_count = excluded.milestone_count,
+      updated_at = excluded.updated_at
+  `).run(contractId, count);
+
+  return count;
+}
+
+/**
+ * Updates job_summary when a new event row is inserted.
+ */
+export function updateJobSummaryOnEvent(
+  db: Database.Database,
+  contractId: string,
+  eventType: string,
+  _dataJson: string,
+): void {
+  const type = (eventType || "").toLowerCase();
+  if (type === "created") return;
+
+  const isInit = type === "init" || type === "initialized";
+  const isAdd =
+    type === "add_milestone" ||
+    type === "ms_add" ||
+    type === "milestone_add" ||
+    type === "milestone_added";
+  const isReduce =
+    type === "reduce_milestone" ||
+    type === "ms_reduce" ||
+    type === "milestone_reduce" ||
+    type === "milestone_reduced";
+
+  if (!isInit && !isAdd && !isReduce) {
+    const existing = db
+      .prepare("SELECT milestone_count FROM job_summary WHERE contract_id = ?")
+      .get(contractId) as { milestone_count: number } | undefined;
+    if (!existing) {
+      const cached = jobStateCache.get<CachedJobSnapshot>(contractId);
+      if (cached) {
+        const count = Array.isArray(cached.milestones)
+          ? cached.milestones.length
+          : typeof cached.milestoneCount === "number"
+          ? cached.milestoneCount
+          : typeof cached.milestone_count === "number"
+          ? cached.milestone_count
+          : 0;
+        if (count > 0) {
+          setJobSummaryMilestoneCount(contractId, count, db);
+        }
+      }
+    }
+    return;
+  }
+
+  rebuildJobSummaryForContract(db, contractId);
+}
+
+/**
+ * Backfills job_summary for all existing indexed contracts from events.
+ */
+export function backfillJobSummary(database?: Database.Database): void {
+  const db = database ?? getDb();
+  const tables = new Set(
+    (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all() as Array<{ name: string }>
+    ).map((t) => t.name)
+  );
+  const sources: string[] = [];
+  if (tables.has("events")) sources.push("SELECT DISTINCT contract_id FROM events");
+  if (tables.has("job_participants"))
+    sources.push("SELECT DISTINCT contract_id FROM job_participants");
+  if (sources.length === 0) return;
+
+  const contractRows = db
+    .prepare(sources.join(" UNION "))
+    .all() as Array<{ contract_id: string }>;
+
+  for (const { contract_id } of contractRows) {
+    rebuildJobSummaryForContract(db, contract_id);
+  }
+}
+
+/**
  * Emit a sqlite_schema_manager poll diagnostics debug log. Always includes
  * elapsedMs so log-based validation can assert timing fields are present (#261).
  */
@@ -1507,8 +2063,8 @@ export function insertEventBatch(events: EventRow[], newLedger: number): void {
 
   const insertStmt = db.prepare(`
     INSERT OR IGNORE INTO events
-    (contract_id, event_type, ledger_sequence, timestamp, data_json, event_id, tx_hash)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    (contract_id, event_type, ledger_sequence, timestamp, data_json, event_id, tx_hash, topics_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const updateLedger = db.prepare(
@@ -1516,6 +2072,7 @@ export function insertEventBatch(events: EventRow[], newLedger: number): void {
   );
 
   const batchTransaction = db.transaction(() => {
+    const statsContracts = new Set<string>();
     for (const ev of events) {
       const res = insertStmt.run(
         ev.contractId,
@@ -1524,12 +2081,16 @@ export function insertEventBatch(events: EventRow[], newLedger: number): void {
         ev.timestamp,
         ev.dataJson,
         eventDedupeId(ev),
-        ev.txHash ?? null
+        ev.txHash ?? null,
+        ev.topicsJson ?? null
       );
       if (res.changes > 0) {
         recordJobParticipants(db, ev.contractId, ev.eventType, ev.dataJson);
+        updateJobSummaryOnEvent(db, ev.contractId, ev.eventType, ev.dataJson);
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       }
     }
+    refreshPlatformStats(db, statsContracts);
     updateLedger.run(newLedger.toString());
   });
 
@@ -1538,6 +2099,21 @@ export function insertEventBatch(events: EventRow[], newLedger: number): void {
   const affectedAddresses = extractAddressesFromEvents(events);
   if (affectedAddresses.length > 0) {
     invalidateJobsByWalletCache(affectedAddresses);
+  } else {
+    const contractIds = Array.from(new Set(events.map((e) => e.contractId)));
+    if (contractIds.length > 0) {
+      const placeholders = contractIds.map(() => "?").join(",");
+      const participants = db
+        .prepare(`SELECT DISTINCT address FROM job_participants WHERE contract_id IN (${placeholders})`)
+        .all(...contractIds) as Array<{ address: string }>;
+      if (participants.length > 0) {
+        invalidateJobsByWalletCache(participants.map((p) => p.address));
+      }
+    }
+  }
+
+  for (const ev of events) {
+    invalidateJobState(ev.contractId);
   }
 
   const payloadSizeBytes = events.reduce(
@@ -1729,6 +2305,92 @@ export interface PaginatedJobs {
   limit: number;
 }
 
+export interface ByWalletFilters {
+  role?: "client" | "freelancer" | "arbiter";
+  state?: "open" | "closed";
+}
+
+/**
+ * Latest-event discriminators that end a job (#958). A job is "closed" when
+ * its most recent indexed event is one of these; otherwise it is "open".
+ * Kept in sync with the documented definition in docs/openapi.yaml.
+ */
+export const TERMINAL_JOB_EVENT_TYPES = [
+  "adminexc",
+  "adtxrfd",
+  "adtxrls",
+  "arbsplit",
+  "cancel",
+  "cxlappr",
+  "cxlspref",
+  "msadmref",
+  "msadmrel",
+  "resolve",
+  "sprefnet",
+  "splitref",
+  "sweep",
+  "twspltref",
+  "unaccref",
+  "withdraw",
+] as const;
+
+const TERMINAL_EVENT_SQL = TERMINAL_JOB_EVENT_TYPES.map(
+  (eventType) => `'${eventType}'`,
+).join(", ");
+
+/**
+ * Shared CTEs and bind parameters for the wallet job count/page queries.
+ * Exported so the EXPLAIN QUERY PLAN assertion in the tests checks the real
+ * query rather than a hand-written approximation (#958).
+ */
+export function buildWalletJobsQuery(
+  address: string,
+  filters: ByWalletFilters = {},
+): { ctes: string; params: Array<string | null> } {
+  const { role = null, state = null } = filters;
+  const ctes = `WITH wallet_contracts AS (
+       SELECT
+         contract_id,
+         CASE
+           WHEN MAX(role = 'client') = 1 THEN 'client'
+           WHEN MAX(role = 'freelancer') = 1 THEN 'freelancer'
+           WHEN MAX(role = 'arbiter') = 1 THEN 'arbiter'
+           ELSE 'unknown'
+         END AS role
+       FROM job_participants
+       WHERE address = ?
+       GROUP BY contract_id
+     ),
+     ranked_events AS (
+       SELECT
+         e.contract_id,
+         e.event_type,
+         e.ledger_sequence,
+         e.timestamp,
+         e.data_json,
+         ROW_NUMBER() OVER (
+           PARTITION BY e.contract_id
+           ORDER BY e.ledger_sequence DESC, e.id DESC
+         ) AS rn_desc,
+         ROW_NUMBER() OVER (
+           PARTITION BY e.contract_id
+           ORDER BY e.ledger_sequence ASC, e.id ASC
+         ) AS rn_asc
+       FROM events e
+       JOIN wallet_contracts wc ON wc.contract_id = e.contract_id
+     ),
+     filtered_contracts AS (
+       SELECT wc.contract_id, wc.role
+       FROM wallet_contracts wc
+       JOIN ranked_events l ON l.contract_id = wc.contract_id AND l.rn_desc = 1
+       WHERE (? IS NULL OR wc.role = ?)
+         AND (? IS NULL
+              OR (? = 'closed' AND l.event_type IN (${TERMINAL_EVENT_SQL}))
+              OR (? = 'open' AND l.event_type NOT IN (${TERMINAL_EVENT_SQL})))
+     )`;
+  return { ctes, params: [address, role, role, state, state, state] };
+}
+
 /**
  * Optimized wallet query (#87).
  *
@@ -1753,15 +2415,19 @@ export interface PaginatedJobs {
  *   4. Reads milestone_count from the init event's $.milestone_count
  *      (falling back to a $.milestones array length for older fixtures).
  *   5. Applies LIMIT / OFFSET inside the engine, so memory footprint is O(page).
+ *   6. Optional role/state filters (#958) are applied before counting and
+ *      pagination, and are part of the cache key.
  */
 export async function getJobsByWallet(
   address: string,
   page: number = 1,
   limit: number = 10,
+  filters: ByWalletFilters = {},
 ): Promise<PaginatedJobs> {
   const safePage = Math.max(1, page);
   const safeLimit = Math.max(1, limit);
-  const cacheKey = `${address.trim().toLowerCase()}::${safePage}::${safeLimit}`;
+  const { role = null, state = null } = filters;
+  const cacheKey = `${address.trim().toLowerCase()}::${safePage}::${safeLimit}::${role ?? ""}::${state ?? ""}`;
 
   const cachedResult = jobsByWalletCache.get<PaginatedJobs>(cacheKey);
   if (cachedResult !== undefined) {
@@ -1776,91 +2442,97 @@ export async function getJobsByWallet(
   const pendingResult = (async () => {
     const db = getDb();
     const offset = (safePage - 1) * safeLimit;
+    const { ctes: walletCtes, params: filterParams } = buildWalletJobsQuery(
+      address,
+      filters,
+    );
 
     const countRow = db
-      .prepare(
-        `SELECT COUNT(DISTINCT contract_id) AS cnt
-         FROM job_participants
-         WHERE address = ?`
-      )
-      .get(address) as { cnt: number };
+      .prepare(`${walletCtes} SELECT COUNT(*) AS cnt FROM filtered_contracts`)
+      .get(...filterParams) as { cnt: number };
 
     const total = countRow?.cnt ?? 0;
 
     const rows = db
       .prepare(
-        `WITH wallet_contracts AS (
-           SELECT
-             contract_id,
-             CASE
-               WHEN MAX(role = 'client') = 1 THEN 'client'
-               WHEN MAX(role = 'freelancer') = 1 THEN 'freelancer'
-               WHEN MAX(role = 'arbiter') = 1 THEN 'arbiter'
-               ELSE 'unknown'
-             END AS role
-           FROM job_participants
-           WHERE address = ?
-           GROUP BY contract_id
-         ),
-         ranked_events AS (
-           SELECT
-             e.contract_id,
-             e.event_type,
-             e.ledger_sequence,
-             e.timestamp,
-             e.data_json,
-             ROW_NUMBER() OVER (
-               PARTITION BY e.contract_id
-               ORDER BY e.ledger_sequence DESC, e.id DESC
-             ) AS rn_desc,
-             ROW_NUMBER() OVER (
-               PARTITION BY e.contract_id
-               ORDER BY e.ledger_sequence ASC, e.id ASC
-             ) AS rn_asc
-           FROM events e
-           JOIN wallet_contracts wc ON wc.contract_id = e.contract_id
-         )
+        `${walletCtes}
          SELECT
-           wc.contract_id,
-           wc.role,
+           fc.contract_id,
+           fc.role,
            l.event_type      AS latest_event_type,
            l.ledger_sequence AS latest_ledger,
            l.timestamp       AS latest_timestamp,
-           -- milestone_count comes from the job's first (init) event, as
-           -- before; job_participants only replaces the address lookup (#640).
-           i.data_json       AS init_data
-         FROM wallet_contracts wc
-         JOIN ranked_events l ON l.contract_id = wc.contract_id AND l.rn_desc = 1
-         JOIN ranked_events i ON i.contract_id = wc.contract_id AND i.rn_asc = 1
-         ORDER BY l.ledger_sequence DESC, wc.contract_id ASC
+           -- milestone_count comes from job_summary if available, falling back
+           -- to the latest get_job snapshot, and then to init_data (#889).
+           i.data_json       AS init_data,
+           js.milestone_count AS summary_milestone_count
+         FROM filtered_contracts fc
+         JOIN ranked_events l ON l.contract_id = fc.contract_id AND l.rn_desc = 1
+         LEFT JOIN ranked_events i ON i.contract_id = fc.contract_id AND i.rn_asc = 1
+         LEFT JOIN job_summary js ON js.contract_id = fc.contract_id
+         ORDER BY l.ledger_sequence DESC, fc.contract_id ASC
          LIMIT ? OFFSET ?`
       )
-      .all(address, safeLimit, offset) as Array<{
+      .all(...filterParams, safeLimit, offset) as Array<{
         contract_id: string;
         latest_event_type: string;
         latest_ledger: number;
         latest_timestamp: number;
         role: "client" | "freelancer" | "arbiter" | "unknown";
-        init_data: string;
+        init_data: string | null;
+        summary_milestone_count?: number | null;
       }>;
 
     const jobs: JobSummary[] = rows.map((row) => {
       let milestoneCount = 0;
-      try {
-        const parsed = JSON.parse(row.init_data) as Record<string, unknown>;
-        const direct = parsed["milestone_count"];
-        if (typeof direct === "number" && Number.isFinite(direct)) {
-          milestoneCount = Math.max(0, Math.floor(direct));
-        } else if (typeof direct === "string" && /^\d+$/.test(direct.trim())) {
-          milestoneCount = parseInt(direct.trim(), 10);
-        } else {
-          milestoneCount = Array.isArray(parsed["milestones"])
-            ? (parsed["milestones"] as unknown[]).length
-            : 0;
+
+      // 1. Check job-state cache (Option B: latest get_job snapshot if present)
+      const cached = jobStateCache.get<CachedJobSnapshot>(row.contract_id);
+      let snapshotCount: number | null = null;
+      if (cached) {
+        if (Array.isArray(cached.milestones)) {
+          snapshotCount = cached.milestones.length;
+        } else if (typeof cached.milestoneCount === "number" && Number.isFinite(cached.milestoneCount)) {
+          snapshotCount = Math.max(0, Math.floor(cached.milestoneCount));
+        } else if (typeof cached.milestone_count === "number" && Number.isFinite(cached.milestone_count)) {
+          snapshotCount = Math.max(0, Math.floor(cached.milestone_count));
         }
-      } catch {
-        // unparseable – leave milestone_count as 0
       }
+
+      if (snapshotCount !== null && snapshotCount >= 0) {
+        milestoneCount = snapshotCount;
+        // Seed / correct job_summary for future reads when init was missed
+        try {
+          setJobSummaryMilestoneCount(row.contract_id, milestoneCount, db);
+        } catch {
+          // ignore write errors during read
+        }
+      } else if (
+        typeof row.summary_milestone_count === "number" &&
+        row.summary_milestone_count !== null &&
+        row.summary_milestone_count >= 0
+      ) {
+        milestoneCount = row.summary_milestone_count;
+      } else if (row.init_data) {
+        try {
+          const parsed = JSON.parse(row.init_data) as Record<string, unknown>;
+          const direct = parsed["milestone_count"];
+          if (typeof direct === "number" && Number.isFinite(direct)) {
+            milestoneCount = Math.max(0, Math.floor(direct));
+          } else if (typeof direct === "string" && /^\d+$/.test(direct.trim())) {
+            milestoneCount = parseInt(direct.trim(), 10);
+          } else {
+            milestoneCount = Array.isArray(parsed["milestones"])
+              ? (parsed["milestones"] as unknown[]).length
+              : 0;
+          }
+        } catch {
+          // unparseable – leave milestone_count as 0
+        }
+      }
+
+      // Bounds safety: guard against negative counts
+      milestoneCount = Math.max(0, milestoneCount);
 
       return {
         contract_id: row.contract_id,
@@ -1873,7 +2545,7 @@ export async function getJobsByWallet(
     });
 
     const result = { jobs, total, page: safePage, limit: safeLimit };
-    jobsByWalletCache.set(cacheKey, result);
+    safeCacheSet(jobsByWalletCache, cacheKey, result);
     return result;
   })();
 
@@ -1884,6 +2556,446 @@ export async function getJobsByWallet(
   } finally {
     inFlightJobsByWalletRequests.delete(cacheKey);
   }
+}
+
+export interface WalletActivityItem {
+  id: number;
+  type: string;
+  summary: string;
+  contractId: string;
+  milestoneIndex?: number;
+  ledger: number;
+  timestamp: number | null;
+  txHash: string | null;
+  actorRole: string | null;
+}
+
+export interface WalletActivityResult {
+  activity: WalletActivityItem[];
+}
+
+export function formatActivitySummary(
+  eventType: string,
+  milestoneIndex?: number,
+): string {
+  const type = eventType.toLowerCase();
+  const hasMilestone = milestoneIndex !== undefined;
+
+  switch (type) {
+    case "deliver":
+    case "delivered":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} marked delivered`
+        : "Milestone marked delivered";
+    case "approve":
+    case "approved":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} approved`
+        : "Milestone approved";
+    case "dispute":
+    case "dispute_raised":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} disputed`
+        : "Dispute raised";
+    case "claim":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} claimed`
+        : "Milestone claimed";
+    case "resolve":
+    case "dispute_resolved":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} dispute resolved`
+        : "Dispute resolved";
+    case "arbsplit":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} dispute split by arbiter`
+        : "Dispute split by arbiter";
+    case "dispescal":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} dispute escalated`
+        : "Dispute escalated";
+    case "partial_release":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} partially released`
+        : "Partial payment released";
+    case "extend":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} deadline extended`
+        : "Deadline extended";
+    case "evidence":
+      return hasMilestone
+        ? `Evidence submitted for milestone ${milestoneIndex}`
+        : "Evidence submitted";
+    case "m_ext":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} extended`
+        : "Milestone extended";
+    case "m_extcns":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} extension consented`
+        : "Milestone extension consented";
+    case "ms_add":
+      return "Milestone added";
+    case "ms_reduce":
+      return "Milestone reduced";
+    case "msadmref":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} admin refunded`
+        : "Milestone admin refunded";
+    case "msadmrel":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} admin released`
+        : "Milestone admin released";
+    case "msfund":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} funded`
+        : "Milestone funded";
+    case "mslock":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} locked`
+        : "Milestone locked";
+    case "msrev":
+      return hasMilestone
+        ? `Milestone ${milestoneIndex} reviewed`
+        : "Milestone reviewed";
+    case "epalloc":
+      return hasMilestone
+        ? `Early payout allocated for milestone ${milestoneIndex}`
+        : "Early payout allocated";
+    case "epclaim":
+      return hasMilestone
+        ? `Early payout claimed for milestone ${milestoneIndex}`
+        : "Early payout claimed";
+    case "epspltref":
+      return "Early payout split refund";
+    case "fund":
+    case "funded":
+      return "Escrow funded";
+    case "init":
+    case "initialized":
+      return "Escrow initialized";
+    case "cancel":
+      return "Contract cancelled";
+    case "cancelrev":
+      return "Cancellation reviewed";
+    case "cxlappr":
+      return "Cancellation approved";
+    case "cxlspref":
+      return "Cancellation split refunded";
+    case "withdraw":
+      return "Funds withdrawn";
+    case "sweep":
+      return "Excess funds swept";
+    case "pause":
+      return "Contract paused";
+    case "resume":
+      return "Contract resumed";
+    case "acceptarb":
+      return "Arbiter accepted assignment";
+    case "acceptjob":
+      return "Job accepted";
+    case "arbchg":
+      return "Arbiter changed";
+    case "rolechg":
+      return "Participant role changed";
+    case "freerot":
+      return "Freelancer rotated";
+    case "upgrade":
+      return "Contract upgraded";
+    case "migrate":
+      return "Contract migrated";
+    case "admin":
+      return "Admin action performed";
+    case "admincxl":
+      return "Contract cancelled by admin";
+    case "adminexc":
+      return "Admin execution completed";
+    case "adminprp":
+      return "Admin proposal created";
+    case "admovrf":
+      return "Admin override refund";
+    case "admovrls":
+      return "Admin override release";
+    case "admstrm":
+      return "Admin stream action";
+    case "adtwsplt":
+      return "Admin twin split executed";
+    case "adtxrfd":
+      return "Admin tax refund executed";
+    case "adtxrls":
+      return "Admin tax release executed";
+    case "adcovls":
+      return "Admin cover released";
+    case "adcovrf":
+      return "Admin cover refunded";
+    case "emoverrid":
+      return "Emergency override executed";
+    case "empause":
+      return "Contract paused for emergency";
+    case "emunpause":
+      return "Contract unpaused from emergency";
+    case "intyield":
+      return "Interest yield distributed";
+    case "iyspltref":
+      return "Interest yield split refund";
+    case "msigappr":
+      return "Multisig approved";
+    case "msigcfg":
+      return "Multisig configured";
+    case "msigcfgp":
+      return "Multisig config proposed";
+    case "msigcfgx":
+      return "Multisig config executed";
+    case "msiginit":
+      return "Multisig initialized";
+    case "p_strcns":
+      return "Payment stream consented";
+    case "p_stream":
+      return "Payment streamed";
+    case "pf_lock":
+      return "Platform fee locked";
+    case "pf_ovr":
+      return "Platform fee override";
+    case "pf_set":
+      return "Platform fee set";
+    case "pf_split":
+      return "Platform fee split";
+    case "splitref":
+      return "Split refund executed";
+    case "sprefnet":
+      return "Split refund net settled";
+    case "taxpaid":
+      return "Tax paid";
+    case "taxrcpt":
+      return "Tax receipt generated";
+    case "taxwh":
+      return "Tax withheld";
+    case "taxwith":
+      return "Tax withdrawn";
+    case "twspltref":
+      return "Twin split refund executed";
+    case "unaccref":
+      return "Unaccepted refund executed";
+    case "wldel":
+      return "Token removed from whitelist";
+    case "wtok":
+      return "Whitelisted token updated";
+    case "yldacc":
+      return "Yield accrued";
+    case "yldcons":
+      return "Yield distribution consented";
+    case "yldlock":
+      return "Yield locked";
+    case "yldrate":
+      return "Yield rate updated";
+    case "yldset":
+      return "Yield parameters set";
+    case "yldunlock":
+      return "Yield unlocked";
+    default: {
+      const clean = type.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+      return hasMilestone ? `Milestone ${milestoneIndex} ${clean}` : clean;
+    }
+  }
+}
+
+export function extractMilestoneIndex(data: Record<string, unknown>): number | undefined {
+  const candidates = [
+    data["milestone_index"],
+    data["milestoneIndex"],
+    data["index"],
+    data["milestone"],
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0) {
+      return candidate;
+    }
+    if (typeof candidate === "string" && /^\d+$/.test(candidate.trim())) {
+      return parseInt(candidate.trim(), 10);
+    }
+  }
+  return undefined;
+}
+
+export function extractEventActor(
+  eventType: string,
+  data: Record<string, unknown>,
+): string | null {
+  const directCandidates = [
+    data["actor"],
+    data["caller"],
+    data["by"],
+    data["approved_by"],
+    data["approvedBy"],
+    data["delivered_by"],
+    data["deliveredBy"],
+    data["disputed_by"],
+    data["disputedBy"],
+    data["resolved_by"],
+    data["resolvedBy"],
+    data["claimed_by"],
+    data["claimedBy"],
+    data["initiator"],
+    data["sender"],
+    data["signer"],
+    data["sourceAddress"],
+    data["source_address"],
+  ];
+  for (const candidate of directCandidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+
+  const type = eventType.toLowerCase();
+  if (type === "deliver" || type === "delivered") {
+    if (typeof data["freelancer"] === "string" && data["freelancer"].trim().length > 0) {
+      return data["freelancer"].trim();
+    }
+    if (typeof data["worker"] === "string" && data["worker"].trim().length > 0) {
+      return data["worker"].trim();
+    }
+  } else if (type === "approve" || type === "approved") {
+    if (typeof data["client"] === "string" && data["client"].trim().length > 0) {
+      return data["client"].trim();
+    }
+  } else if (type === "claim") {
+    if (typeof data["freelancer"] === "string" && data["freelancer"].trim().length > 0) {
+      return data["freelancer"].trim();
+    }
+    if (typeof data["worker"] === "string" && data["worker"].trim().length > 0) {
+      return data["worker"].trim();
+    }
+  } else if (type === "resolve" || type === "dispute_resolved" || type === "arbsplit") {
+    if (typeof data["arbiter"] === "string" && data["arbiter"].trim().length > 0) {
+      return data["arbiter"].trim();
+    }
+  } else if (type === "fund" || type === "funded" || type === "init" || type === "initialized") {
+    if (typeof data["client"] === "string" && data["client"].trim().length > 0) {
+      return data["client"].trim();
+    }
+  }
+
+  if (typeof data["from"] === "string" && data["from"].trim().length > 0) {
+    return data["from"].trim();
+  }
+
+  return null;
+}
+
+export function buildWalletActivityQuery(
+  address: string,
+  options: { since?: number | null; limit?: number } = {},
+): { query: string; params: unknown[] } {
+  const { since = null, limit = null } = options;
+  const limitClause = limit !== null ? " LIMIT ?" : "";
+  const query = `SELECT DISTINCT
+    e.id,
+    e.contract_id,
+    e.event_type,
+    e.ledger_sequence,
+    e.timestamp,
+    e.data_json,
+    e.tx_hash
+  FROM job_participants jp
+  JOIN events e ON e.contract_id = jp.contract_id
+  WHERE jp.address = ?
+    AND (? IS NULL OR e.id > ?)
+  ORDER BY e.id DESC${limitClause}`;
+
+  const params = limit !== null ? [address, since, since, limit] : [address, since, since];
+  return { query, params };
+}
+
+export async function getWalletActivity(
+  address: string,
+  options: { since?: number; limit?: number } = {},
+): Promise<WalletActivityResult> {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(100, options.limit ?? 50));
+  const since =
+    options.since !== undefined && Number.isInteger(options.since) && options.since >= 0
+      ? options.since
+      : null;
+
+  const normalizedAddress = address.trim();
+  const { query, params } = buildWalletActivityQuery(normalizedAddress, { since });
+  const stmt = db.prepare(query);
+
+  const getParticipantsStmt = db.prepare(
+    `SELECT address, role FROM job_participants WHERE contract_id = ?`,
+  );
+
+  const contractParticipantsCache = new Map<string, Map<string, string>>();
+
+  function getContractParticipants(contractId: string): Map<string, string> {
+    let cached = contractParticipantsCache.get(contractId);
+    if (!cached) {
+      cached = new Map<string, string>();
+      const rows = getParticipantsStmt.all(contractId) as Array<{ address: string; role: string }>;
+      const priorityOrder: Record<string, number> = { client: 3, freelancer: 2, arbiter: 1 };
+      for (const row of rows) {
+        const addr = row.address.trim();
+        const existingRole = cached.get(addr);
+        if (!existingRole || (priorityOrder[row.role] ?? 0) > (priorityOrder[existingRole] ?? 0)) {
+          cached.set(addr, row.role);
+        }
+      }
+      contractParticipantsCache.set(contractId, cached);
+    }
+    return cached;
+  }
+
+  const items: WalletActivityItem[] = [];
+
+  for (const row of stmt.iterate(...params) as Iterable<{
+    id: number;
+    contract_id: string;
+    event_type: string;
+    ledger_sequence: number;
+    timestamp: number | null;
+    data_json: string;
+    tx_hash: string | null;
+  }>) {
+    let data: Record<string, unknown> = {};
+    try {
+      data = JSON.parse(row.data_json) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+
+    const actor = extractEventActor(row.event_type, data);
+    if (actor && actor.toLowerCase() === normalizedAddress.toLowerCase()) {
+      continue;
+    }
+
+    let actorRole: string | null = null;
+    if (actor) {
+      const participants = getContractParticipants(row.contract_id);
+      actorRole = participants.get(actor) ?? null;
+    }
+
+    const milestoneIndex = extractMilestoneIndex(data);
+    const summary = formatActivitySummary(row.event_type, milestoneIndex);
+
+    items.push({
+      id: row.id,
+      type: row.event_type,
+      summary,
+      contractId: row.contract_id,
+      ...(milestoneIndex !== undefined ? { milestoneIndex } : {}),
+      ledger: row.ledger_sequence,
+      timestamp: row.timestamp ?? null,
+      txHash: row.tx_hash ?? null,
+      actorRole,
+    });
+
+    if (items.length >= safeLimit) {
+      break;
+    }
+  }
+
+  return { activity: items };
 }
 
 export interface EventDbRow {
@@ -1910,43 +3022,256 @@ export interface PaginatedEvents {
   total: number;
   page: number;
   limit: number;
+  nextCursor: string | null;
+}
+
+/** Options added for the versioned history endpoint (#932). */
+export interface EventHistoryOptions {
+  order?: "asc" | "desc";
+  before?: number | null;
+  after?: number | null;
+  includeTotal?: boolean;
+}
+
+function parseEventCursor(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export function getEventsByContract(
   contractId: string,
   page: number = 1,
-  limit: number = 10
+  limit: number = 10,
+  options: EventHistoryOptions = {},
 ): PaginatedEvents {
   const db = getDb();
   const safePage = Math.max(1, page);
   const safeLimit = Math.max(1, Math.min(100, limit));
   const offset = (safePage - 1) * safeLimit;
+  const direction = options.order === "desc" ? "DESC" : "ASC";
+  const beforeId = parseEventCursor(options.before);
+  const afterId = parseEventCursor(options.after);
+  const includeTotal = options.includeTotal !== false;
 
-  const totalRow = db
-    .prepare("SELECT COUNT(*) as count FROM events WHERE contract_id = ?")
-    .get(contractId) as { count: number };
+  // A cursor is a row id, but ordering is by (ledger_sequence, id), so fetch
+  // the cursor row's sort key and compare the tuple. This keeps continuation
+  // stable even when old-ledger events arrive between pages.
+  const cursorBounds = (cursorId: number | null): { ledger: number | null; id: number | null } => {
+    if (cursorId === null) return { ledger: null, id: null };
+    const row = db
+      .prepare("SELECT ledger_sequence, id FROM events WHERE id = ?")
+      .get(cursorId) as { ledger_sequence: number; id: number } | undefined;
+    return row ? { ledger: row.ledger_sequence, id: row.id } : { ledger: null, id: null };
+  };
+  const before = cursorBounds(beforeId);
+  const after = cursorBounds(afterId);
+
+  const cursorClauses = [
+    `(@beforeLedger IS NULL OR ledger_sequence < @beforeLedger
+      OR (ledger_sequence = @beforeLedger AND id < @beforeId))`,
+    `(@afterLedger IS NULL OR ledger_sequence > @afterLedger
+      OR (ledger_sequence = @afterLedger AND id > @afterId))`,
+  ];
 
   const rows = db
     .prepare(
       `SELECT * FROM events
-       WHERE contract_id = ?
-       ORDER BY ledger_sequence ASC, id ASC
-       LIMIT ? OFFSET ?`
+       WHERE contract_id = @contractId
+         AND ${cursorClauses[0]}
+         AND ${cursorClauses[1]}
+       ORDER BY ledger_sequence ${direction}, id ${direction}
+       LIMIT @limit OFFSET @offset`
     )
-    .all(contractId, safeLimit, offset) as EventDbRow[];
+    .all({
+      contractId,
+      beforeLedger: before.ledger,
+      beforeId: before.id,
+      afterLedger: after.ledger,
+      afterId: after.id,
+      limit: safeLimit + 1,
+      offset,
+    }) as EventDbRow[];
+
+  const hasMore = rows.length > safeLimit;
+  const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
 
   // Expose the transaction hash under its camel-case name as well, so the
   // history endpoint can hand it straight to a block explorer (#700).
-  const events = rows.map((row) => ({
+  const events = pageRows.map((row) => ({
     ...row,
     txHash: row.tx_hash ?? null,
   }));
+  const nextCursor = hasMore ? String(events[events.length - 1].id) : null;
+
+  let total = 0;
+  if (includeTotal) {
+    const totalRow = db
+      .prepare("SELECT COUNT(*) as count FROM events WHERE contract_id = ?")
+      .get(contractId) as { count: number };
+    total = totalRow.count;
+  }
 
   return {
     events,
-    total: totalRow.count,
+    total,
     page: safePage,
     limit: safeLimit,
+    nextCursor,
+  };
+}
+
+/**
+ * Streams every indexed event for a contract in chronological order (#959).
+ * Uses `iterate()` so callers can emit rows without buffering the full set.
+ */
+export function iterateEventsByContract(
+  contractId: string,
+): IterableIterator<EventDbRow> {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT * FROM events
+       WHERE contract_id = ?
+       ORDER BY ledger_sequence ASC, id ASC`
+    )
+    .iterate(contractId) as IterableIterator<EventDbRow>;
+}
+
+export interface PlatformStats extends PlatformTotals {
+  updatedAt: string;
+}
+
+let platformStatsCache: { value: PlatformStats; expiresAt: number } | null = null;
+
+/** Platform totals, read from `platform_stats` and cached for a minute (#1085). */
+export function getPlatformStats(nowMs = Date.now()): PlatformStats {
+  if (platformStatsCache && platformStatsCache.expiresAt > nowMs) {
+    return platformStatsCache.value;
+  }
+  const value: PlatformStats = {
+    ...readPlatformTotals(getDb()),
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+  platformStatsCache = { value, expiresAt: nowMs + 60_000 };
+  return value;
+}
+
+export function resetPlatformStatsCache(): void {
+  platformStatsCache = null;
+}
+
+export interface AdminJobSummary {
+  contractId: string;
+  client: string | null;
+  freelancer: string | null;
+  arbiter: string | null;
+  latestEventType: string;
+  latestLedger: number;
+  hasOpenDispute: boolean;
+}
+
+export interface PaginatedAdminJobs {
+  jobs: AdminJobSummary[];
+  nextCursor: string | null;
+}
+
+export function getAdminJobs(
+  options: { status?: "disputed" | "active" | "completed"; cursor?: string; limit?: number } = {},
+): PaginatedAdminJobs {
+  const db = getDb();
+  const limit = Math.max(1, Math.min(100, options.limit ?? 20));
+  const cursorRaw = options.cursor ? Number(options.cursor) : NaN;
+  const cursorId = Number.isFinite(cursorRaw) && cursorRaw >= 0 ? cursorRaw : null;
+  const factoryId = process.env.FACTORY_CONTRACT_ID || null;
+  const status = options.status ?? null;
+  const terminalList = TERMINAL_JOB_EVENT_TYPES.map((t) => `'${t}'`).join(",");
+
+  const rows = db
+    .prepare(
+      `WITH latest AS (
+         SELECT contract_id, MAX(id) AS latest_id
+         FROM events
+         GROUP BY contract_id
+       ),
+       latest_events AS (
+         SELECT e.contract_id, e.id AS latest_id, e.event_type, e.ledger_sequence
+         FROM events e
+         JOIN latest l ON l.contract_id = e.contract_id AND l.latest_id = e.id
+       ),
+       disputes AS (
+         SELECT contract_id,
+           MAX(CASE
+             WHEN event_type = 'dispute' THEN 1
+             ELSE 0 END) AS has_open_dispute
+         FROM (
+           SELECT contract_id,
+             COALESCE(CAST(json_extract(data_json, '$.milestone_index') AS TEXT), '') AS milestone_key,
+             event_type,
+             ROW_NUMBER() OVER (
+               PARTITION BY contract_id, COALESCE(CAST(json_extract(data_json, '$.milestone_index') AS TEXT), '')
+               ORDER BY id DESC
+             ) AS rn
+           FROM events
+           WHERE event_type IN ('dispute','resolve','arbsplit','dispescal')
+         )
+         WHERE rn = 1
+         GROUP BY contract_id
+       ),
+       participants AS (
+         SELECT contract_id,
+           MAX(CASE WHEN role = 'client' THEN address END) AS client,
+           MAX(CASE WHEN role = 'freelancer' THEN address END) AS freelancer,
+           MAX(CASE WHEN role = 'arbiter' THEN address END) AS arbiter
+         FROM job_participants
+         GROUP BY contract_id
+       ),
+       base AS (
+         SELECT le.contract_id, le.latest_id, le.event_type, le.ledger_sequence,
+                p.client, p.freelancer, p.arbiter,
+                COALESCE(d.has_open_dispute, 0) AS has_open_dispute,
+                CASE WHEN le.event_type IN (${terminalList}) THEN 1 ELSE 0 END AS is_completed
+         FROM latest_events le
+         JOIN monitored_contracts mc ON mc.contract_id = le.contract_id AND mc.active = 1
+         LEFT JOIN participants p ON p.contract_id = le.contract_id
+         LEFT JOIN disputes d ON d.contract_id = le.contract_id
+         WHERE (@factoryId IS NULL OR le.contract_id != @factoryId)
+       )
+       SELECT contract_id, latest_id, event_type, ledger_sequence, client, freelancer, arbiter, has_open_dispute
+       FROM base
+       WHERE (@cursorId IS NULL OR latest_id < @cursorId)
+         AND (@status IS NULL
+              OR (@status = 'disputed' AND has_open_dispute = 1)
+              OR (@status = 'completed' AND is_completed = 1)
+              OR (@status = 'active' AND has_open_dispute = 0 AND is_completed = 0))
+       ORDER BY latest_id DESC
+       LIMIT @limit`
+    )
+    .all({ factoryId, cursorId, status, limit: limit + 1 }) as Array<{
+      contract_id: string;
+      latest_id: number;
+      event_type: string;
+      ledger_sequence: number;
+      client: string | null;
+      freelancer: string | null;
+      arbiter: string | null;
+      has_open_dispute: number;
+    }>;
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? String(pageRows[pageRows.length - 1].latest_id) : null;
+  return {
+    jobs: pageRows.map((r) => ({
+      contractId: r.contract_id,
+      client: r.client,
+      freelancer: r.freelancer,
+      arbiter: r.arbiter,
+      latestEventType: r.event_type,
+      latestLedger: r.ledger_sequence,
+      hasOpenDispute: r.has_open_dispute === 1,
+    })),
+    nextCursor,
   };
 }
 
@@ -1960,12 +3285,26 @@ export interface IndexerStatusData {
   undecodableEvents: number;
 }
 
+/**
+ * Granular per-subscription delivery filters (#1041). Mirrors the Zod schema
+ * in `src/schemas/webhooks.ts`; stored as JSON in `filters_json`.
+ */
+export interface WebhookSubscriptionFilters {
+  milestone_index?: number[];
+  party?: string;
+}
+
 export interface WebhookSubscription {
   id: number;
   contract_id: string;
   webhook_url: string;
   event_types: string;
   created_at: string;
+  /**
+   * JSON-serialized granular delivery filters (#1041), or null when the
+   * subscription carries no `milestone_index` / `party` filter.
+   */
+  filters_json: string | null;
   /**
    * Number of consecutive failed deliveries (#701). Reset to 0 after a
    * successful delivery and when the subscription is (re-)created.
@@ -1988,27 +3327,30 @@ export interface WebhookSubscription {
 export function addSubscription(
   contractId: string,
   webhookUrl: string,
-  eventTypes: string[]
+  eventTypes: string[],
+  filters: WebhookSubscriptionFilters | null = null
 ): WebhookSubscription {
   const db = getDb();
+  const filtersJson = filters ? JSON.stringify(filters) : null;
 
   const addTx = db.transaction(() => {
     const stmt = db.prepare(`
       INSERT OR IGNORE INTO webhook_subscriptions
-      (contract_id, webhook_url, event_types)
-      VALUES (?, ?, ?)
+      (contract_id, webhook_url, event_types, filters_json)
+      VALUES (?, ?, ?, ?)
     `);
-    stmt.run(contractId, webhookUrl, JSON.stringify(eventTypes));
+    stmt.run(contractId, webhookUrl, JSON.stringify(eventTypes), filtersJson);
 
     // A fresh subscribe re-enables the subscription and clears the failure
-    // history (#701).
+    // history (#701). The filters are refreshed to the latest request too.
     db.prepare(
       `UPDATE webhook_subscriptions
        SET consecutive_failures = 0,
            disabled_at = NULL,
-           last_error = NULL
+           last_error = NULL,
+           filters_json = ?
        WHERE contract_id = ? AND webhook_url = ?`
-    ).run(contractId, webhookUrl);
+    ).run(filtersJson, contractId, webhookUrl);
 
     return db
       .prepare("SELECT * FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url = ?")
@@ -2020,7 +3362,7 @@ export function addSubscription(
   } catch (err) {
     logger.error("addSubscription failed – transaction rolled back", {
       contractId,
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       error: err instanceof Error ? err.message : String(err),
     });
     throw err;
@@ -2035,6 +3377,10 @@ export function removeSubscription(contractId: string, webhookUrl: string): bool
   const db = getDb();
 
   const removeTx = db.transaction(() => {
+    db.prepare(
+      `DELETE FROM webhook_signing_secrets WHERE subscription_id IN
+         (SELECT id FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url = ?)`
+    ).run(contractId, webhookUrl);
     const result = db
       .prepare("DELETE FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url = ?")
       .run(contractId, webhookUrl);
@@ -2046,11 +3392,53 @@ export function removeSubscription(contractId: string, webhookUrl: string): bool
   } catch (err) {
     logger.error("removeSubscription failed – transaction rolled back", {
       contractId,
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       error: err instanceof Error ? err.message : String(err),
     });
     throw err;
   }
+}
+
+/**
+ * The signing secret for a subscription, creating one if it has none yet
+ * (#1140). `created` tells the caller whether this call generated it, so a
+ * new secret can be returned to the subscriber exactly once.
+ */
+export function ensureSigningSecret(subscriptionId: number): {
+  secret: string;
+  created: boolean;
+} {
+  const db = getDb();
+  const secret = generateSigningSecret();
+  const result = db
+    .prepare(
+      "INSERT OR IGNORE INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)"
+    )
+    .run(subscriptionId, secret);
+  if (result.changes > 0) return { secret, created: true };
+  const existing = db
+    .prepare("SELECT secret FROM webhook_signing_secrets WHERE subscription_id = ?")
+    .get(subscriptionId) as { secret: string };
+  return { secret: existing.secret, created: false };
+}
+
+/** Replace a subscription's signing secret and return the new one (#1140). */
+export function rotateSigningSecret(subscriptionId: number): string {
+  const secret = generateSigningSecret();
+  getDb()
+    .prepare(
+      `INSERT INTO webhook_signing_secrets (subscription_id, secret) VALUES (?, ?)
+       ON CONFLICT(subscription_id) DO UPDATE SET secret = excluded.secret,
+         created_at = CURRENT_TIMESTAMP`
+    )
+    .run(subscriptionId, secret);
+  return secret;
+}
+
+export function getSubscriptionById(id: number): WebhookSubscription | undefined {
+  return getDb()
+    .prepare("SELECT * FROM webhook_subscriptions WHERE id = ?")
+    .get(id) as WebhookSubscription | undefined;
 }
 
 export function getSubscriptions(): WebhookSubscription[] {
@@ -2158,6 +3546,150 @@ export function getSubscriptionsForContract(contractId: string): WebhookSubscrip
     .all(contractId) as WebhookSubscription[];
 }
 
+// ---------------------------------------------------------------------------
+// Per-contract email subscriptions (#1044)
+// ---------------------------------------------------------------------------
+
+/** A double-opt-in email subscription row. `confirmed === 1` means active. */
+export interface EmailSubscription {
+  id: number;
+  contract_id: string;
+  email: string;
+  /** JSON array of public notification labels, or ["*"]. */
+  event_types: string;
+  confirmed: number;
+  confirmation_token: string;
+  unsubscribe_token: string;
+  created_at: string;
+  confirmed_at: string | null;
+  unsubscribed_at: string | null;
+}
+
+/** 256 bits of entropy, hex-encoded — the confirmation / unsubscribe tokens. */
+function newEmailToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
+/**
+ * Create or refresh a *pending* email subscription for a (contract, email)
+ * pair. Re-subscribing resets the row to unconfirmed and issues fresh tokens,
+ * so an old (possibly leaked) confirmation link cannot confirm a new request.
+ */
+export function upsertEmailSubscription(
+  contractId: string,
+  email: string,
+  eventTypes: string[],
+): EmailSubscription {
+  const db = getDb();
+  const eventTypesJson = JSON.stringify(eventTypes);
+  const confirmationToken = newEmailToken();
+  const unsubscribeToken = newEmailToken();
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO email_subscriptions
+         (contract_id, email, event_types, confirmed, confirmation_token, unsubscribe_token)
+       VALUES (?, ?, ?, 0, ?, ?)
+       ON CONFLICT(contract_id, email) DO UPDATE SET
+         event_types = excluded.event_types,
+         confirmed = 0,
+         confirmation_token = excluded.confirmation_token,
+         unsubscribe_token = excluded.unsubscribe_token,
+         confirmed_at = NULL,
+         unsubscribed_at = NULL`,
+    ).run(contractId, email, eventTypesJson, confirmationToken, unsubscribeToken);
+
+    return db
+      .prepare("SELECT * FROM email_subscriptions WHERE contract_id = ? AND email = ?")
+      .get(contractId, email) as EmailSubscription;
+  });
+
+  return tx();
+}
+
+export function getEmailSubscriptionByConfirmationToken(
+  token: string,
+): EmailSubscription | undefined {
+  return getDb()
+    .prepare("SELECT * FROM email_subscriptions WHERE confirmation_token = ?")
+    .get(token) as EmailSubscription | undefined;
+}
+
+/**
+ * Confirm a pending subscription. Returns the now-active row, or undefined
+ * when the token matches nothing. Idempotent: confirming twice is a no-op.
+ */
+export function confirmEmailSubscription(
+  token: string,
+): EmailSubscription | undefined {
+  const db = getDb();
+
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare("SELECT * FROM email_subscriptions WHERE confirmation_token = ?")
+      .get(token) as EmailSubscription | undefined;
+    if (!row) return undefined;
+
+    db.prepare(
+      `UPDATE email_subscriptions
+         SET confirmed = 1,
+             confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+       WHERE id = ?`,
+    ).run(row.id);
+
+    return db
+      .prepare("SELECT * FROM email_subscriptions WHERE id = ?")
+      .get(row.id) as EmailSubscription;
+  });
+
+  return tx();
+}
+
+/** One-click unsubscribe: delete the row matching the token. */
+export function removeEmailSubscriptionByUnsubscribeToken(token: string): boolean {
+  const result = getDb()
+    .prepare("DELETE FROM email_subscriptions WHERE unsubscribe_token = ?")
+    .run(token);
+  return result.changes > 0;
+}
+
+/** Active + pending subscriptions held by one email address (cap enforcement). */
+export function countEmailSubscriptionsForEmail(email: string): number {
+  const row = getDb()
+    .prepare("SELECT COUNT(*) as count FROM email_subscriptions WHERE email = ?")
+    .get(email) as { count: number };
+  return row.count;
+}
+
+/** True when this (contract, email) pair already has a row, confirmed or not. */
+export function hasEmailSubscription(contractId: string, email: string): boolean {
+  return (
+    getDb()
+      .prepare(
+        "SELECT 1 FROM email_subscriptions WHERE contract_id = ? AND email = ?",
+      )
+      .get(contractId, email) !== undefined
+  );
+}
+
+/** Confirmed subscriptions for a single contract. */
+export function getConfirmedEmailSubscriptionsForContract(
+  contractId: string,
+): EmailSubscription[] {
+  return getDb()
+    .prepare(
+      "SELECT * FROM email_subscriptions WHERE contract_id = ? AND confirmed = 1",
+    )
+    .all(contractId) as EmailSubscription[];
+}
+
+/** Every confirmed subscription, across all contracts (delivery loop source). */
+export function getConfirmedEmailSubscriptions(): EmailSubscription[] {
+  return getDb()
+    .prepare("SELECT * FROM email_subscriptions WHERE confirmed = 1")
+    .all() as EmailSubscription[];
+}
+
 export function getIndexerStatusData(): IndexerStatusData {
   const db = getDb();
   const lastIndexedLedger = getLastIndexedLedger();
@@ -2225,6 +3757,51 @@ export function countUndecodableEvents(): number {
     .get() as { count: number };
 
   return row.count;
+}
+
+/** A stored raw event, including the row id needed to delete it after a retry. */
+export interface UndecodableStoredEvent extends UndecodableEventRecord {
+  id: number;
+  createdAt: string;
+}
+
+/** Read stored undecodable rows so a decoder fix can be retried (#933). */
+export function getUndecodableEvents(limit: number = 1000): UndecodableStoredEvent[] {
+  const safeLimit = Math.max(1, Math.min(10000, limit));
+  const rows = getDb()
+    .prepare(
+      `SELECT id, event_id, ledger_sequence, contract_id, topic_xdr, value_xdr,
+              error_message, created_at
+       FROM undecodable_events
+       ORDER BY id ASC
+       LIMIT ?`
+    )
+    .all(safeLimit) as Array<{
+      id: number;
+      event_id: string | null;
+      ledger_sequence: number | null;
+      contract_id: string | null;
+      topic_xdr: string | null;
+      value_xdr: string | null;
+      error_message: string;
+      created_at: string;
+    }>;
+
+  return rows.map((row) => ({
+    id: row.id,
+    eventId: row.event_id,
+    ledgerSequence: row.ledger_sequence,
+    contractId: row.contract_id,
+    topicXdr: row.topic_xdr,
+    valueXdr: row.value_xdr,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+  }));
+}
+
+/** Remove a stored undecodable row once it has been recovered (#933). */
+export function deleteUndecodableEvent(id: number): void {
+  getDb().prepare("DELETE FROM undecodable_events WHERE id = ?").run(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -2320,12 +3897,13 @@ export function insertHistoricalEventBatch(
   const db = getDb();
   const insertStmt = db.prepare(`
     INSERT OR IGNORE INTO events
-    (contract_id, event_type, ledger_sequence, timestamp, data_json, event_id, tx_hash)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    (contract_id, event_type, ledger_sequence, timestamp, data_json, event_id, tx_hash, topics_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const importTransaction = db.transaction(() => {
     let inserted = 0;
+    const statsContracts = new Set<string>();
     for (const ev of events) {
       const result = insertStmt.run(
         ev.contractId,
@@ -2335,12 +3913,17 @@ export function insertHistoricalEventBatch(
         ev.dataJson,
         eventDedupeId(ev),
         ev.txHash ?? null,
+        ev.topicsJson ?? null,
       );
       if (result.changes > 0) {
         inserted += 1;
         recordJobParticipants(db, ev.contractId, ev.eventType, ev.dataJson);
+        updateJobSummaryOnEvent(db, ev.contractId, ev.eventType, ev.dataJson);
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       }
     }
+
+    refreshPlatformStats(db, statsContracts);
 
     if (options.advanceLivePointer) {
       const current = getLastIndexedLedger();
@@ -2417,7 +4000,7 @@ export function getHistoricalEventCounts(
 export interface JobDraftRecord {
   id: string;
   creatorAddress: string;
-  payload: any;
+  payload: unknown;
   createdAt: string;
   expiresAt: string | null;
 }
@@ -2620,11 +4203,12 @@ export function insertEventsWithDedup(
 
   const insertStmt = db.prepare(`
     INSERT OR IGNORE INTO events
-    (contract_id, event_type, ledger_sequence, timestamp, data_json)
-    VALUES (?, ?, ?, ?, ?)
+    (contract_id, event_type, ledger_sequence, timestamp, data_json, topics_json)
+    VALUES (?, ?, ?, ?, ?, ?)
   `);
 
   const write = db.transaction(() => {
+    const statsContracts = new Set<string>();
     for (const ev of events) {
       const result = insertStmt.run(
         ev.contractId,
@@ -2632,13 +4216,19 @@ export function insertEventsWithDedup(
         ev.ledgerSequence,
         ev.timestamp,
         ev.dataJson,
+        null,
       );
       if (result.changes > 0) {
         newEventsInserted++;
+        recordJobParticipants(db, ev.contractId, ev.eventType, ev.dataJson);
+        updateJobSummaryOnEvent(db, ev.contractId, ev.eventType, ev.dataJson);
+        if (affectsPlatformStats(ev.eventType)) statsContracts.add(ev.contractId);
       } else {
         duplicatesFound++;
       }
     }
+
+    refreshPlatformStats(db, statsContracts);
 
     initializeSyncRangesTable();
 
@@ -2672,12 +4262,11 @@ export function deleteEventsInRange(
 ): number {
   const db = getDb();
   const tx = db.transaction(() => {
-    const result = db
-      .prepare(
-        `DELETE FROM events
-         WHERE ledger_sequence >= ? AND ledger_sequence <= ?`,
-      )
-      .run(startLedger, endLedger);
+    const deleted = deleteEventsWithStats(
+      db,
+      "ledger_sequence >= ? AND ledger_sequence <= ?",
+      [startLedger, endLedger],
+    );
 
     const hasSyncRanges = db
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sync_ranges'")
@@ -2689,7 +4278,145 @@ export function deleteEventsInRange(
       ).run(startLedger, endLedger);
     }
 
-    return result.changes;
+    return deleted;
   });
   return tx();
+}
+
+// ---------------------------------------------------------------------------
+// Admin API action audit logging (#928)
+// ---------------------------------------------------------------------------
+
+export interface AdminAuditLogRow {
+  id: number;
+  at: string;
+  key_index: number;
+  request_id: string | null;
+  method: string;
+  path: string;
+  action: string;
+  target: string | null;
+  params_json: string | null;
+  status: number;
+}
+
+export interface RecordAdminAuditLogParams {
+  key_index: number;
+  request_id?: string | null;
+  method: string;
+  path: string;
+  action: string;
+  target?: string | null;
+  params?: unknown;
+  status: number;
+}
+
+function redactAuditValue(key: string, value: unknown): unknown {
+  const lowerKey = key.toLowerCase();
+  if (
+    lowerKey.includes("secret") ||
+    lowerKey.includes("key") ||
+    lowerKey.includes("password") ||
+    lowerKey.includes("token") ||
+    lowerKey.includes("auth")
+  ) {
+    return "[REDACTED]";
+  }
+  if (lowerKey.includes("webhook") || lowerKey.includes("url")) {
+    if (typeof value === "string") {
+      try {
+        const u = new URL(value);
+        return `${u.protocol}//${u.host}/***`;
+      } catch {
+        return "[REDACTED_URL]";
+      }
+    }
+    return "[REDACTED_URL]";
+  }
+  if (value && typeof value === "object") {
+    if (Array.isArray(value)) {
+      return value.map((v) => redactAuditValue(key, v));
+    }
+    return redactAuditParams(value as Record<string, unknown>);
+  }
+  return value;
+}
+
+export function redactAuditParams(params: unknown): unknown {
+  if (!params || typeof params !== "object") return params;
+  if (Array.isArray(params)) {
+    return params.map((item) => redactAuditParams(item));
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
+    result[key] = redactAuditValue(key, value);
+  }
+  return result;
+}
+
+export function recordAdminAuditLog(
+  entry: RecordAdminAuditLogParams,
+  database?: Database.Database,
+): AdminAuditLogRow {
+  const db = database || getDb();
+  const redactedParams = entry.params !== undefined && entry.params !== null
+    ? redactAuditParams(entry.params)
+    : null;
+  const paramsJson = redactedParams !== null ? JSON.stringify(redactedParams) : null;
+
+  const stmt = db.prepare(`
+    INSERT INTO admin_audit_log (key_index, request_id, method, path, action, target, params_json, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const info = stmt.run(
+    entry.key_index,
+    entry.request_id ?? null,
+    entry.method,
+    entry.path,
+    entry.action,
+    entry.target ?? null,
+    paramsJson,
+    entry.status,
+  );
+
+  return db
+    .prepare("SELECT * FROM admin_audit_log WHERE id = ?")
+    .get(info.lastInsertRowid) as AdminAuditLogRow;
+}
+
+export function getAdminAuditLogs(
+  options: { limit?: number; before?: string | number } = {},
+  database?: Database.Database,
+): AdminAuditLogRow[] {
+  const db = database || getDb();
+  const limit = Math.max(1, Math.min(100, options.limit ?? 50));
+  let sql = "SELECT * FROM admin_audit_log";
+  const params: unknown[] = [];
+
+  if (options.before !== undefined && options.before !== null && String(options.before).trim() !== "") {
+    const raw = String(options.before).trim();
+    if (/^\d+$/.test(raw)) {
+      sql += " WHERE id < ?";
+      params.push(parseInt(raw, 10));
+    } else {
+      sql += " WHERE at < ?";
+      params.push(raw);
+    }
+  }
+
+  sql += " ORDER BY id DESC LIMIT ?";
+  params.push(limit);
+
+  return db.prepare(sql).all(...params) as AdminAuditLogRow[];
+}
+
+/**
+ * Prune audit log entries older than one year in the maintenance process (#928).
+ */
+export function pruneOldAuditLogs(database?: Database.Database): number {
+  const db = database || getDb();
+  const result = db
+    .prepare("DELETE FROM admin_audit_log WHERE at < datetime('now', '-1 year')")
+    .run();
+  return result.changes;
 }

@@ -5,9 +5,20 @@ import {
   recordSubscriptionFailure,
   recordSubscriptionSuccess,
   EventDbRow,
+  ensureSigningSecret,
+  type WebhookSubscription,
+  type WebhookSubscriptionFilters,
 } from "./db.js";
 import logger from "../utils/logger.js";
-import { assertDeliveryTargetAllowed } from "../utils/webhook-url-guard.js";
+import { sendOpsAlert } from "../utils/ops-alerts.js";
+import { redactWebhookUrl } from "../utils/log-redaction.js";
+import {
+  assertDeliveryTargetAllowed,
+  createPinnedDispatcher,
+  type LookupFn,
+} from "../utils/webhook-url-guard.js";
+import { config } from "../config.js";
+import { signPayload } from "../utils/webhook_signature_verifier.js";
 
 const MAX_RETRIES = 3;
 const BACKOFF_MS = [500, 1500, 4500];
@@ -24,34 +35,33 @@ export const DEFAULT_WEBHOOK_TIMEOUT_MS = 5000;
 
 /**
  * Read the timeout per attempt so a deployment (or a test) can change it
- * without reloading the module. Invalid or non-positive values fall back to
- * the default.
+ * without reloading the module. Validated at startup by
+ * validateConfigAtStartup() (#859); invalid values throw there instead of
+ * silently falling back here.
  */
 function webhookTimeoutMs(): number {
-  const configured = Number.parseInt(process.env.WEBHOOK_TIMEOUT_MS ?? "", 10);
-  return Number.isFinite(configured) && configured > 0
-    ? configured
-    : DEFAULT_WEBHOOK_TIMEOUT_MS;
+  return config.webhookTimeoutMs;
 }
 
 /**
  * Number of consecutive failed deliveries after which a subscription is
  * auto-disabled (#701). A permanently dead endpoint (expired domain, removed
  * route) used to be retried for every matching event, forever, delaying every
- * healthy subscriber behind it in the sequential delivery loop.
+ * healthy subscriber behind it in the sequential delivery loop. Read through
+ * config at use time (#859) so a bad value fails fast at startup.
  */
-export const WEBHOOK_DISABLE_AFTER = Math.max(
-  1,
-  parseInt(process.env.WEBHOOK_DISABLE_AFTER || "50", 10) || 50,
-);
+export function webhookDisableAfter(): number {
+  return config.webhookDisableAfter;
+}
 
 /**
  * Number of ledgers scanned per query inside deliverWebhooks (#690). Paging
  * the range keeps peak memory bounded even after long downtime, when the
  * range to deliver can span thousands of ledgers.
  */
-const WEBHOOK_DELIVERY_LEDGER_PAGE_SIZE =
-  parseInt(process.env.WEBHOOK_DELIVERY_PAGE_SIZE || "500", 10) || 500;
+function webhookDeliveryLedgerPageSize(): number {
+  return config.webhookDeliveryPageSize;
+}
 
 /**
  * Subscription opt-out is not yet supported by the live delivery path. The
@@ -195,7 +205,16 @@ function sleep(ms: number): Promise<void> {
 export async function deliverToUrl(
   webhookUrl: string,
   event: EventDbRow,
-  delivery: DeliveryAttempt = { deliveryId: randomUUID(), attempt: 1 }
+  delivery: DeliveryAttempt = { deliveryId: randomUUID(), attempt: 1 },
+  options: {
+    lookup?: LookupFn;
+    dnsTimeoutMs?: number;
+    /**
+     * HMAC secret of the subscription (#1140). When set, the request carries
+     * `X-Webhook-Timestamp` and `X-Webhook-Signature` over the exact body.
+     */
+    signingSecret?: string;
+  } = {}
 ): Promise<DeliveryOutcome> {
   const startedAt = Date.now();
   const eventId = webhookEventId(event);
@@ -203,10 +222,14 @@ export async function deliverToUrl(
   // Re-check the target before every attempt (#605). The subscribe-time
   // validation is not enough: DNS can be re-pointed at an internal address
   // after the subscription exists.
-  const targetCheck = await assertDeliveryTargetAllowed(webhookUrl);
+  const targetCheck = await assertDeliveryTargetAllowed(
+    webhookUrl,
+    options.lookup,
+    options.dnsTimeoutMs
+  );
   if (!targetCheck.ok) {
     logger.warn("Webhook delivery blocked by URL guard", {
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       eventId: event.id,
       reason: targetCheck.error,
     });
@@ -234,7 +257,7 @@ export async function deliverToUrl(
       timestamp: event.timestamp,
       data: JSON.parse(event.data_json),
     };
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       errorCode: "PAYLOAD_PARSE_ERROR",
@@ -242,16 +265,32 @@ export async function deliverToUrl(
     };
   }
 
+  // Connect to the address the guard vetted instead of letting fetch resolve
+  // the name a second time, which a 0-TTL record could answer with a private
+  // address (DNS rebinding, #862). The URL keeps its hostname, so the Host
+  // header and TLS SNI/certificate checks still use the original name.
+  const dispatcher = targetCheck.address
+    ? createPinnedDispatcher(targetCheck.address)
+    : undefined;
+
+  // Sign the exact bytes that are sent (#1140).
+  const body = JSON.stringify(payload);
+  const signatureHeaders = options.signingSecret
+    ? signPayload(body, options.signingSecret).headers
+    : {};
+
   try {
     const response = await fetch(webhookUrl, {
+      ...(dispatcher ? ({ dispatcher } as Record<string, unknown>) : {}),
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         [WEBHOOK_EVENT_ID_HEADER]: eventId,
         [WEBHOOK_DELIVERY_ID_HEADER]: delivery.deliveryId,
         [WEBHOOK_DELIVERY_ATTEMPT_HEADER]: String(delivery.attempt),
+        ...signatureHeaders,
       },
-      body: JSON.stringify(payload),
+      body,
       // A public URL must not be able to bounce the request to an internal
       // one: any 3xx is a failed attempt, never followed (#605).
       redirect: "manual",
@@ -281,6 +320,9 @@ export async function deliverToUrl(
       errorCode: getFetchErrorCode(err),
       durationMs: Date.now() - startedAt,
     };
+  } finally {
+    // One short-lived agent per attempt; release its sockets.
+    dispatcher?.close().catch(() => undefined);
   }
 }
 
@@ -291,17 +333,15 @@ export async function deliverToUrl(
  * down for more than the inline backoff window still receives the event on
  * a later sweep, and operators can list dead deliveries.
  */
-export const WEBHOOK_RETRY_BASE_DELAY_MS = parseInt(
-  process.env.WEBHOOK_RETRY_BASE_DELAY_MS || "60000",
-  10
-);
-export const WEBHOOK_RETRY_MAX_AGE_MS =
-  parseInt(process.env.WEBHOOK_RETRY_MAX_AGE_DAYS || "7", 10) *
-  24 * 60 * 60 * 1000;
-export const WEBHOOK_MAX_DELIVERY_ATTEMPTS = parseInt(
-  process.env.WEBHOOK_MAX_DELIVERY_ATTEMPTS || "25",
-  10
-);
+export function webhookRetryBaseDelayMs(): number {
+  return config.webhookRetryBaseDelayMs;
+}
+export function webhookRetryMaxAgeMs(): number {
+  return config.webhookRetryMaxAgeDays * 24 * 60 * 60 * 1000;
+}
+export function webhookMaxDeliveryAttempts(): number {
+  return config.webhookMaxDeliveryAttempts;
+}
 
 export interface DeadDelivery {
   id: number;
@@ -313,32 +353,9 @@ export interface DeadDelivery {
   status: string;
 }
 
-const CREATE_DELIVERIES_TABLE_SQL = `
-  CREATE TABLE IF NOT EXISTS webhook_deliveries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    subscription_id INTEGER NOT NULL,
-    event_id INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    attempts INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT,
-    next_attempt_at INTEGER,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(subscription_id, event_id)
-  );
-  CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_retry
-    ON webhook_deliveries (status, next_attempt_at);
-  CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_event
-    ON webhook_deliveries (event_id);
-`;
-
-/** Lazily create the table so in-memory test databases work without migrations. */
-function ensureDeliveriesTable(): void {
-  getDb().exec(CREATE_DELIVERIES_TABLE_SQL);
-}
-
 export function computeWebhookRetryDelayMs(attempts: number): number {
   return Math.min(
-    WEBHOOK_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, attempts - 1),
+    webhookRetryBaseDelayMs() * 2 ** Math.max(0, attempts - 1),
     60 * 60 * 1000
   );
 }
@@ -351,7 +368,6 @@ function recordDeliveryOutcome(
   lastError?: string
 ): void {
   try {
-    ensureDeliveriesTable();
     const db = getDb();
     const now = Date.now();
     if (success) {
@@ -391,10 +407,36 @@ function recordDeliveryOutcome(
   }
 }
 
+/** Dead-letter rows are kept this long for admin inspection before pruning (#940). */
+export const WEBHOOK_DEAD_RETENTION_DAYS = 90;
+
+/**
+ * Delete delivery bookkeeping that is no longer useful (#940): `delivered`
+ * rows older than `deliveredRetentionDays` and `dead` rows older than
+ * WEBHOOK_DEAD_RETENTION_DAYS, judged by `updated_at`. `failed` rows are still
+ * retryable and are never touched. Returns the number of rows removed per status.
+ */
+export function pruneWebhookDeliveries(deliveredRetentionDays: number): {
+  delivered: number;
+  dead: number;
+} {
+  const db = getDb();
+  const del = (status: string, days: number): number =>
+    db
+      .prepare(
+        `DELETE FROM webhook_deliveries
+         WHERE status = ? AND updated_at < datetime('now', ?)`
+      )
+      .run(status, `-${days} days`).changes;
+  return {
+    delivered: del("delivered", deliveredRetentionDays),
+    dead: del("dead", WEBHOOK_DEAD_RETENTION_DAYS),
+  };
+}
+
 /** Admin visibility into permanently failed deliveries (#611). */
 export function getDeadDeliveries(limit = 100): DeadDelivery[] {
   try {
-    ensureDeliveriesTable();
     return getDb()
       .prepare(
         `SELECT id, subscription_id, event_id, attempts, last_error,
@@ -408,9 +450,127 @@ export function getDeadDeliveries(limit = 100): DeadDelivery[] {
   }
 }
 
+/** Input accepted by replayWebhookDeliveries (#857): either explicit ids, or a filter. */
+export interface ReplayDeliveriesFilter {
+  ids?: number[];
+  subscriptionId?: number;
+  /** Defaults to "dead" when omitted, so a filter never revives rows still mid-backoff. */
+  status?: string;
+  /** Only rows last updated at or after this unix-ms timestamp. */
+  since?: number;
+}
+
+/**
+ * Reset matching delivery rows back to a retryable state, for an operator
+ * bringing a receiver back online after it was dead-lettered (#857). Returns
+ * the number of rows queued for retry.
+ */
+export function replayWebhookDeliveries(filter: ReplayDeliveriesFilter): number {
+  const db = getDb();
+  const where: string[] = [];
+  const params: Array<number | string> = [];
+
+  if (filter.ids && filter.ids.length > 0) {
+    where.push(`id IN (${filter.ids.map(() => "?").join(", ")})`);
+    params.push(...filter.ids);
+  } else {
+    if (filter.subscriptionId !== undefined) {
+      where.push("subscription_id = ?");
+      params.push(filter.subscriptionId);
+    }
+    where.push("status = ?");
+    params.push(filter.status ?? "dead");
+    if (filter.since !== undefined) {
+      where.push("CAST(strftime('%s', updated_at) AS INTEGER) >= ?");
+      params.push(Math.floor(filter.since / 1000));
+    }
+  }
+  if (where.length === 0) return 0;
+
+  const result = db
+    .prepare(
+      `UPDATE webhook_deliveries
+       SET status = 'failed', attempts = 0, next_attempt_at = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE ${where.join(" AND ")}`
+    )
+    .run(Date.now(), ...params);
+  return result.changes;
+}
+
+export const DELIVERY_STATUSES = ["pending", "delivered", "failed", "dead"] as const;
+
+export interface SubscriptionDelivery {
+  id: number;
+  deliveryId: string;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+  nextAttemptAt: number | null;
+  updatedAt: string | null;
+  eventType: string | null;
+  ledgerSequence: number | null;
+  eventId: string | null;
+}
+
+/**
+ * One subscription's delivery rows, newest first, joined to the event they
+ * carry (#941). Keyset-paginated on the delivery row id: pass the last id of
+ * the previous page as `before`.
+ */
+export function getSubscriptionDeliveries(
+  subscriptionId: number,
+  opts: { status?: string; limit?: number; before?: number } = {}
+): SubscriptionDelivery[] {
+  const where = ["d.subscription_id = ?"];
+  const params: Array<number | string> = [subscriptionId];
+  if (opts.status) {
+    where.push("d.status = ?");
+    params.push(opts.status);
+  }
+  if (opts.before !== undefined) {
+    where.push("d.id < ?");
+    params.push(opts.before);
+  }
+  params.push(opts.limit ?? 50);
+  const rows = getDb()
+    .prepare(
+      `SELECT d.id, d.subscription_id, d.event_id AS event_row_id, d.status,
+              d.attempts, d.last_error, d.next_attempt_at, d.updated_at,
+              e.event_type, e.ledger_sequence, e.event_id
+       FROM webhook_deliveries d
+       LEFT JOIN events e ON e.id = d.event_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY d.id DESC LIMIT ?`
+    )
+    .all(...params) as Array<{
+    id: number;
+    subscription_id: number;
+    event_row_id: number;
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    next_attempt_at: number | null;
+    updated_at: string | null;
+    event_type: string | null;
+    ledger_sequence: number | null;
+    event_id: string | null;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    deliveryId: webhookDeliveryId(r.subscription_id, r.event_row_id),
+    status: r.status,
+    attempts: r.attempts,
+    lastError: r.last_error,
+    nextAttemptAt: r.next_attempt_at,
+    updatedAt: r.updated_at,
+    eventType: r.event_type,
+    ledgerSequence: r.ledger_sequence,
+    eventId: r.event_id,
+  }));
+}
+
 export function getFailedDeliveryCount(): number {
   try {
-    ensureDeliveriesTable();
     const row = getDb()
       .prepare(
         `SELECT COUNT(*) AS cnt FROM webhook_deliveries WHERE status IN ('failed', 'dead')`
@@ -429,12 +589,7 @@ export function getFailedDeliveryCount(): number {
  * was down for one cycle receives the missed event on the next one.
  */
 export async function retryFailedDeliveries(): Promise<number> {
-  try {
-    ensureDeliveriesTable();
-  } catch {
-    return 0;
-  }
-  const db = getDb();
+  let db: ReturnType<typeof getDb>;
   const now = Date.now();
   let rows: Array<{
     subscription_id: number;
@@ -443,6 +598,7 @@ export async function retryFailedDeliveries(): Promise<number> {
     last_error: string | null;
   }>;
   try {
+    db = getDb();
     rows = db
       .prepare(
         `SELECT subscription_id, event_id, attempts, last_error
@@ -498,8 +654,8 @@ export async function retryFailedDeliveries(): Promise<number> {
     // Expire rows older than the max age instead of retrying forever.
     const eventAgeMs = Date.now() - new Date(event.created_at).getTime();
     if (
-      row.attempts >= WEBHOOK_MAX_DELIVERY_ATTEMPTS ||
-      (!Number.isNaN(eventAgeMs) && eventAgeMs > WEBHOOK_RETRY_MAX_AGE_MS)
+      row.attempts >= webhookMaxDeliveryAttempts() ||
+      (!Number.isNaN(eventAgeMs) && eventAgeMs > webhookRetryMaxAgeMs())
     ) {
       try {
         db.prepare(
@@ -512,10 +668,15 @@ export async function retryFailedDeliveries(): Promise<number> {
       continue;
     }
     const attempts = row.attempts + 1;
-    const outcome = await deliverToUrl(sub.webhook_url, event, {
-      deliveryId: webhookDeliveryId(row.subscription_id, event.id),
-      attempt: attempts,
-    });
+    const outcome = await deliverToUrl(
+      sub.webhook_url,
+      event,
+      {
+        deliveryId: webhookDeliveryId(row.subscription_id, event.id),
+        attempt: attempts,
+      },
+      { signingSecret: ensureSigningSecret(row.subscription_id).secret }
+    );
     if (outcome.ok) {
       recordDeliveryOutcome(row.subscription_id, row.event_id, true, attempts);
       redelivered++;
@@ -545,9 +706,16 @@ async function deliverEventToSubscriber(
   // One logical delivery: every retry carries the same delivery id.
   const deliveryId = webhookDeliveryId(subscriptionId, event.id);
 
+  const { secret: signingSecret } = ensureSigningSecret(subscriptionId);
+
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     attemptsMade = attempt;
-    const outcome = await deliverToUrl(webhookUrl, event, { deliveryId, attempt });
+    const outcome = await deliverToUrl(
+      webhookUrl,
+      event,
+      { deliveryId, attempt },
+      { signingSecret }
+    );
     lastOutcome = outcome;
     success = outcome.ok;
     if (success) break;
@@ -592,10 +760,7 @@ function recordResult(result: DeliveryResult): void {
   );
 }
 
-function subscriptionsMatchEvent(
-  eventTypes: string,
-  eventType: string
-): boolean {
+function eventTypesMatch(eventTypes: string, eventType: string): boolean {
   if (eventTypes === "*") return true;
   try {
     const types = JSON.parse(eventTypes) as string[];
@@ -605,9 +770,87 @@ function subscriptionsMatchEvent(
   }
 }
 
+/** Roles whose decoded value a `party` filter matches against (#1041). */
+const PARTY_ROLES = ["client", "freelancer", "arbiter", "caller"] as const;
+
+/** Parse a stored `filters_json` value, tolerating null/malformed rows. */
+function parseSubscriptionFilters(
+  filtersJson: string | null | undefined,
+): WebhookSubscriptionFilters | null {
+  if (!filtersJson) return null;
+  try {
+    const parsed = JSON.parse(filtersJson) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as WebhookSubscriptionFilters;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Decode an event's `data_json` payload, returning null when it is unusable. */
+function decodeEventData(event: EventDbRow): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(event.data_json) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a subscription should receive an event.
+ *
+ * `event_types` is matched first (wildcards and JSON arrays as before). When
+ * the subscription carries `filters_json`, every configured key must be
+ * satisfied by the event's decoded payload; a configured key whose field is
+ * absent from the payload is a non-match (#1041). A subscription without
+ * filters keeps its original behaviour exactly.
+ */
+export function subscriptionsMatchEvent(
+  subscription: Pick<WebhookSubscription, "event_types" | "filters_json">,
+  event: Pick<EventDbRow, "event_type" | "data_json">,
+): boolean {
+  if (!eventTypesMatch(subscription.event_types, event.event_type)) {
+    return false;
+  }
+
+  const filters = parseSubscriptionFilters(subscription.filters_json);
+  if (!filters) return true;
+
+  const data = decodeEventData(event as EventDbRow);
+
+  if (filters.milestone_index !== undefined) {
+    const raw = data?.milestone_index;
+    const index =
+      typeof raw === "number"
+        ? raw
+        : typeof raw === "string" && raw.trim() !== ""
+          ? Number(raw)
+          : NaN;
+    if (!Number.isInteger(index) || !filters.milestone_index.includes(index)) {
+      return false;
+    }
+  }
+
+  if (filters.party !== undefined) {
+    const matched = data
+      ? PARTY_ROLES.some((role) => data[role] === filters.party)
+      : false;
+    if (!matched) return false;
+  }
+
+  return true;
+}
+
 export async function deliverWebhooks(
   startLedger: number,
-  endLedger: number
+  endLedger: number,
+  contractIds?: string[]
 ): Promise<DeliveryResult[]> {
   const db = getDb();
 
@@ -629,7 +872,11 @@ export async function deliverWebhooks(
     string,
     ReturnType<typeof getActiveSubscriptions>
   >();
+  const contractFilterSet = contractIds ? new Set(contractIds) : null;
   for (const sub of getActiveSubscriptions()) {
+    if (contractFilterSet && !contractFilterSet.has(sub.contract_id)) {
+      continue;
+    }
     const list = subscriptionsByContract.get(sub.contract_id) ?? [];
     list.push(sub);
     subscriptionsByContract.set(sub.contract_id, list);
@@ -638,28 +885,53 @@ export async function deliverWebhooks(
 
   // Only events for subscribed contracts are read, so the SQL engine skips
   // every other contract's rows before they reach application memory.
-  const contractIds = [...subscriptionsByContract.keys()];
-  const placeholders = contractIds.map(() => "?").join(", ");
+  // Exclude events where every active subscription for this contract already
+  // has a row in webhook_deliveries with status = 'delivered' (#885).
+  const scopedContractIds = [...subscriptionsByContract.keys()];
+  const placeholders = scopedContractIds.map(() => "?").join(", ");
   const pageQuery = db.prepare(
-    `SELECT * FROM events
-     WHERE ledger_sequence >= ? AND ledger_sequence <= ?
-       AND contract_id IN (${placeholders})
-     ORDER BY ledger_sequence ASC, id ASC`
+    `SELECT e.* FROM events e
+     WHERE e.ledger_sequence >= ? AND e.ledger_sequence <= ?
+       AND e.contract_id IN (${placeholders})
+       AND EXISTS (
+         SELECT 1 FROM webhook_subscriptions s
+         WHERE s.contract_id = e.contract_id
+           AND s.disabled_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM webhook_deliveries wd
+             WHERE wd.subscription_id = s.id
+               AND wd.event_id = e.id
+               AND wd.status = 'delivered'
+           )
+       )
+     ORDER BY e.ledger_sequence ASC, e.id ASC`
+  );
+
+  const isDeliveredStmt = db.prepare(
+    `SELECT 1 FROM webhook_deliveries
+     WHERE subscription_id = ? AND event_id = ? AND status = 'delivered'`
   );
 
   const results: DeliveryResult[] = [];
 
+  const pageSize = webhookDeliveryLedgerPageSize();
   for (
     let pageStart = startLedger;
     pageStart <= endLedger;
-    pageStart += WEBHOOK_DELIVERY_LEDGER_PAGE_SIZE
+    pageStart += pageSize
   ) {
-    const pageEnd = Math.min(pageStart + WEBHOOK_DELIVERY_LEDGER_PAGE_SIZE - 1, endLedger);
-    const events = pageQuery.all(pageStart, pageEnd, ...contractIds) as EventDbRow[];
+    const pageEnd = Math.min(pageStart + pageSize - 1, endLedger);
+    const events = pageQuery.all(pageStart, pageEnd, ...scopedContractIds) as EventDbRow[];
 
     for (const event of events) {
       for (const sub of subscriptionsByContract.get(event.contract_id) ?? []) {
-        if (!subscriptionsMatchEvent(sub.event_types, event.event_type)) {
+        if (!subscriptionsMatchEvent(sub, event)) {
+          continue;
+        }
+
+        // Idempotency guard: exclude (subscription_id, event_id) pairs
+        // already marked as delivered (#885).
+        if (isDeliveredStmt.get(sub.id, event.id) !== undefined) {
           continue;
         }
 
@@ -698,10 +970,11 @@ export async function deliverWebhooks(
             durationMs: result.durationMs,
           });
         } else {
+          const disableAfter = webhookDisableAfter();
           const failure = recordSubscriptionFailure(
             sub.id,
             result.error ?? result.errorCode ?? "delivery failed",
-            WEBHOOK_DISABLE_AFTER,
+            disableAfter,
           );
           logger.error("Webhook delivery failed after all attempts", {
             subscriptionId: sub.id,
@@ -721,9 +994,20 @@ export async function deliverWebhooks(
                 subscriptionId: sub.id,
                 webhookUrl: sub.webhook_url,
                 consecutiveFailures: failure.consecutiveFailures,
-                disableAfter: WEBHOOK_DISABLE_AFTER,
+                disableAfter,
               },
             );
+            sendOpsAlert({
+              severity: "warning",
+              title: "Webhook subscription auto-disabled",
+              dedupKey: `webhook-auto-disabled:${sub.id}`,
+              details: {
+                subscriptionId: sub.id,
+                contractId: sub.contract_id,
+                consecutiveFailures: failure.consecutiveFailures,
+                disableAfter,
+              },
+            });
           }
         }
       }

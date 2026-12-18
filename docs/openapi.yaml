@@ -6,6 +6,10 @@ info:
     Express + TypeScript backend for the Soroban milestone escrow platform.
     Provides API endpoints for job querying, transaction building, transaction submission,
     indexer health, and event webhook subscriptions.
+    Every /api/* path below is also mounted under the /api/v1 server prefix;
+    requests using the unversioned /api/* prefix receive `Deprecation: true`
+    (#697). Liveness is /health, readiness (SQLite + poller + ledger lag) is
+    /ready.
 servers:
   - url: http://localhost:3001
     description: Local development server
@@ -15,6 +19,13 @@ servers:
     description: "Legacy compatibility base path (returns Deprecation: true)"
 
 components:
+  headers:
+    Deprecation:
+      description: Present on every unversioned /api/* response to point clients at /api/v1.
+      schema:
+        type: string
+        example: "true"
+
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
@@ -28,6 +39,27 @@ components:
       description: Admin API key required for administrative and indexer monitoring endpoints (ADMIN_API_KEYS). Bearer token also supported.
 
   schemas:
+    HistoryEvent:
+      type: object
+      description: A parsed history event; internal DB columns are not exposed (#931).
+      properties:
+        eventId:
+          type: string
+          nullable: true
+        eventType:
+          type: string
+        ledger:
+          type: integer
+        timestamp:
+          type: integer
+          nullable: true
+        txHash:
+          type: string
+          nullable: true
+        data:
+          nullable: true
+          description: Parsed event payload, or null when it is not valid JSON.
+
     HealthResponse:
       type: object
       properties:
@@ -36,7 +68,32 @@ components:
           example: ok
         contract:
           type: string
-          example: CDD5WKK3WT3QVKXMXTJNDIXE4T73FK6GGXDSD6UTJAH6YYZU52SQ4MUH
+          example: CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA
+        version:
+          type: string
+          nullable: true
+          description: GIT_SHA baked into the running image (#894).
+          example: 6d06868b1a2b3c4d5e6f708192a3b4c5d6e7f809
+
+    ReadinessResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        lastIndexedLedger:
+          type: integer
+          nullable: true
+        lastSuccessfulPollAgeMs:
+          type: integer
+          nullable: true
+        ledgerLag:
+          type: integer
+          nullable: true
+          description: Chain head minus the last stored ledger observed by the last poll (#893).
+        failingCheck:
+          type: string
+          enum: [database, poller, ledgerLag]
 
     ApiError:
       type: object
@@ -59,13 +116,24 @@ components:
           example: Request validation failed
         fields:
           type: array
+          description: >
+            One entry per failing field. `field` is the full dotted path to the
+            offending value (e.g. `milestones.2.amount` for a nested array item);
+            top-level fields keep their plain names (e.g. `contractId`).
           items:
             type: object
             properties:
               field:
                 type: string
+                example: milestones.2.amount
               message:
                 type: string
+                example: Too small: expected number to be >=1
+          example:
+            - field: milestones.2.amount
+              message: Too small: expected number to be >=1
+            - field: contractId
+              message: Invalid contractId provided
 
     JobMilestone:
       type: object
@@ -74,10 +142,33 @@ components:
           type: string
         amount:
           type: string
+        releasedAmount:
+          type: string
+          nullable: true
+          description: >
+            Amount already released (stroops), useful for PartiallyReleased
+            milestones. Null when the contract does not report it.
         status:
           type: string
         approved:
           type: boolean
+        deliveredAt:
+          type: integer
+          nullable: true
+          description: >
+            Ledger timestamp (seconds) of delivery; 0 when not delivered. Null
+            when the contract does not report it.
+        funded:
+          type: boolean
+          nullable: true
+        specHash:
+          type: string
+          nullable: true
+          description: Committed spec hash as lowercase hex; null when unset (all zeroes).
+        deliverable:
+          type: string
+          nullable: true
+          description: Deliverable hash as lowercase hex; null when unset (all zeroes).
 
     JobState:
       type: object
@@ -94,10 +185,17 @@ components:
           type: string
         funded:
           type: boolean
+          nullable: true
         milestones:
           type: array
           items:
             $ref: '#/components/schemas/JobMilestone'
+        autoReleaseSeconds:
+          type: integer
+          nullable: true
+          description: >
+            Seconds after deliveredAt before a milestone can be auto-released.
+            Null when the contract does not report it.
 
     JobDraft:
       type: object
@@ -146,8 +244,8 @@ components:
 paths:
   /health:
     get:
-      summary: Health check endpoint
-      description: Returns health status of the backend server and configured contract ID.
+      summary: Liveness probe
+      description: Returns health status, configured contract ID and the running GIT_SHA (#894).
       responses:
         '200':
           description: Server is healthy
@@ -155,6 +253,27 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
+
+  /ready:
+    get:
+      summary: Readiness probe
+      description: >
+        Unauthenticated. 200 only when SQLite answers, the last successful poll
+        is recent and the ledger lag observed by that poll is within
+        READY_MAX_LEDGER_LAG; otherwise 503 with the failing check (#622, #893).
+      responses:
+        '200':
+          description: Ready to serve indexed data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: Not ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
 
   /api/jobs/by-wallet/{address}:
     get:
@@ -180,11 +299,67 @@ paths:
             type: integer
             default: 20
             maximum: 100
+        - name: role
+          in: query
+          required: false
+          description: Only jobs where this wallet holds the given role.
+          schema:
+            type: string
+            enum: [client, freelancer, arbiter]
+        - name: state
+          in: query
+          required: false
+          description: >
+            open (default semantics) means the job's latest indexed event is not
+            terminal; closed means the latest indexed event is one of the
+            terminal outcomes: adminexc, adtxrfd, adtxrls, arbsplit, cancel,
+            cxlappr, cxlspref, msadmref, msadmrel, resolve, sprefnet, splitref,
+            sweep, twspltref, unaccref, withdraw.
+          schema:
+            type: string
+            enum: [open, closed]
       responses:
         '200':
           description: List of jobs for wallet
         '400':
           description: Invalid address or pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: Rate limit exceeded (BY_WALLET_RATE_LIMIT_MAX)
+
+  /api/wallets/{address}/activity:
+    get:
+      summary: Query activity notifications for wallet address
+      description: Returns activity notifications for contracts the address participates in. Public read-only.
+      parameters:
+        - name: address
+          in: path
+          required: true
+          description: Stellar account address (G... 56 chars)
+          schema:
+            type: string
+        - name: since
+          in: query
+          required: false
+          description: Keyset pagination cursor on events.id
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          required: false
+          description: Maximum items to return (1-100, default 50)
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        '200':
+          description: Activity notification feed for wallet
+        '400':
+          description: Invalid address or query parameters
           content:
             application/json:
               schema:
@@ -239,13 +414,45 @@ paths:
         '201':
           description: Draft created successfully
         '400':
-          description: Validation error
+          description: >
+            Validation error. Nested field failures are reported with their full
+            dotted path, e.g. `milestones.2.amount`; top-level fields keep their
+            plain names.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ValidationError'
+              example:
+                success: false
+                error: Request validation failed
+                fields:
+                  - field: milestones.2.amount
+                    message: Too small: expected number to be >=1
         '429':
           description: Rate limit exceeded (CREATE_JOB_DRAFT_RATE_MAX)
+
+  /api/jobs/drafts/{id}:
+    get:
+      summary: Fetch a persisted job draft
+      description: Returns an off-chain draft created by POST /api/jobs/create-job-draft (#667).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The stored draft payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobDraft'
+        '404':
+          description: Draft not found
+        '500':
+          description: Draft store unavailable
 
   /api/jobs/query:
     get:
@@ -313,7 +520,11 @@ paths:
   /api/jobs/{contractId}/history:
     get:
       summary: Job event history
-      description: Returns indexed event timeline for an escrow contract. Public read-only.
+      description: >
+        Returns an indexed event timeline for an escrow contract. Public
+        read-only. Newest-first by default on /api/v1, oldest-first on the
+        legacy /api path. Keyset cursors keep paging stable as new events
+        arrive (#931, #932).
       parameters:
         - name: contractId
           in: path
@@ -332,9 +543,78 @@ paths:
           schema:
             type: integer
             default: 10
+        - name: order
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+        - name: before
+          in: query
+          required: false
+          description: Return rows before this event row id in the current order.
+          schema:
+            type: integer
+        - name: after
+          in: query
+          required: false
+          description: Return rows after this event row id in the current order.
+          schema:
+            type: integer
+        - name: includeTotal
+          in: query
+          required: false
+          description: Opt in to the expensive COUNT(*) used for `total`.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Event history result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      events:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/HistoryEvent'
+                      page:
+                        type: integer
+                      limit:
+                        type: integer
+                      nextCursor:
+                        type: string
+                        nullable: true
+                      total:
+                        type: integer
+                        description: Present only when includeTotal=true.
+        '400':
+          description: Invalid contractId or pagination
+
+  /api/jobs/{contractId}/history.csv:
+    get:
+      summary: Job event history as CSV
+      description: Same indexed event timeline as /history, serialised as CSV for spreadsheets.
+      parameters:
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: CSV event history
+          content:
+            text/csv:
+              schema:
+                type: string
         '400':
           description: Invalid contractId or pagination
 
@@ -644,9 +924,79 @@ paths:
         '200':
           description: Transaction submitted result
         '400':
-          description: Invalid transaction payload
+          description: Invalid transaction payload or undecodable transaction XDR
+        '422':
+          description: Transaction rejected by the network
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  error:
+                    type: string
+                  errorCode:
+                    type: string
+                    description: Network result code, e.g. tx_bad_seq, when available.
         '429':
           description: Rate limit exceeded (SUBMIT_RATE_MAX)
+
+  /api/jobs/tx/{hash}:
+    get:
+      summary: Get submitted transaction status
+      description: |
+        Looks up a transaction submitted via /api/jobs/submit. Poll until the
+        status is SUCCESS or FAILED; NOT_FOUND means it is still pending (or
+        unknown). Terminal states are cached for 60 seconds.
+
+        Polling example:
+        ```js
+        let data;
+        do {
+          await new Promise((r) => setTimeout(r, 2000));
+          ({ data } = await (await fetch(`/api/jobs/tx/${hash}`)).json());
+        } while (data.status === "NOT_FOUND");
+        ```
+      parameters:
+        - name: hash
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-fA-F]{64}$'
+      responses:
+        '200':
+          description: Transaction status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [NOT_FOUND, SUCCESS, FAILED]
+                      ledger:
+                        type: integer
+                        nullable: true
+                      createdAt:
+                        type: integer
+                        nullable: true
+                      resultCode:
+                        type: string
+                        nullable: true
+                      error:
+                        type: string
+                        description: Client-safe failure reason, only for FAILED.
+        '400':
+          description: Invalid transaction hash
+        '429':
+          description: Rate limit exceeded (JOB_CONTRACT_RATE_MAX)
 
   /api/admin/indexer-status:
     get:
@@ -663,6 +1013,48 @@ paths:
                 $ref: '#/components/schemas/IndexerStatus'
         '401':
           description: Unauthorized (missing or invalid admin API key)
+
+  /api/admin/undecodable-events/retry:
+    post:
+      summary: Retry undecodable events after a decoder fix
+      description: >
+        Re-decodes events parked in undecodable_events with the current decoder,
+        inserts the recovered ones through the normal event path (participants,
+        cache invalidation and webhooks), and deletes them from the table (#933).
+      security:
+        - AdminApiKeyAuth: []
+      responses:
+        '200':
+          description: Retry result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      retried:
+                        type: integer
+                      recovered:
+                        type: integer
+                      stillFailing:
+                        type: integer
+                  retried:
+                    type: integer
+                    description: Deprecated top-level copy of data.retried
+                  recovered:
+                    type: integer
+                    description: Deprecated top-level copy of data.recovered
+                  stillFailing:
+                    type: integer
+                    description: Deprecated top-level copy of data.stillFailing
+        '401':
+          description: Unauthorized (missing or invalid admin API key)
+        '500':
+          description: Retry could not be completed
 
   /api/admin/metrics:
     get:
@@ -686,6 +1078,68 @@ paths:
           description: Unauthorized (missing or invalid admin API key)
         '500':
           description: Metrics could not be collected
+
+  /api/admin/jobs:
+    get:
+      summary: List monitored jobs for the admin dashboard
+      description: >
+        Monitored jobs joined with their participants, latest event and
+        whether any milestone has an open dispute, newest activity first,
+        with cursor pagination (#961).
+      security:
+        - AdminApiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [disputed, active, completed]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: The `nextCursor` value from the previous page.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        contractId: { type: string }
+                        client: { type: string, nullable: true }
+                        freelancer: { type: string, nullable: true }
+                        arbiter: { type: string, nullable: true }
+                        latestEventType: { type: string }
+                        latestLedger: { type: integer }
+                        hasOpenDispute: { type: boolean }
+                  nextCursor:
+                    type: string
+                    nullable: true
+        '400':
+          description: Unknown status filter
+        '401':
+          description: Unauthorized (missing or invalid admin API key)
+        '500':
+          description: Jobs could not be listed
 
   /api/admin/webhook-subscriptions:
     get:
@@ -720,6 +1174,129 @@ paths:
                       type: object
         '401':
           description: Unauthorized (missing or invalid admin API key)
+
+  /api/admin/webhook-subscriptions/{id}/rotate-secret:
+    post:
+      summary: Rotate a webhook subscription's delivery signing secret
+      description: >
+        Replaces the HMAC secret used to sign this subscription's deliveries
+        and returns the new secret once. Later deliveries are signed with the
+        new secret only (#1140).
+      security:
+        - AdminApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The new secret
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  subscription_id:
+                    type: integer
+                  signing_secret:
+                    type: string
+        '401':
+          description: Unauthorized (missing or invalid admin API key)
+        '404':
+          description: Webhook subscription not found
+
+  /api/admin/webhook-subscriptions/{id}/deliveries:
+    get:
+      summary: Inspect a webhook subscription delivery history
+      description: >
+        Delivery attempts for one subscription, newest first, joined to the
+        event they carry. Each row includes the deterministic
+        `X-Milesto-Delivery-Id` value as `deliveryId`. The subscription
+        webhook URL has its query string masked. Paginate by passing
+        `nextBefore` as `before` (#941).
+      security:
+        - AdminApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, delivered, failed, dead]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          description: Return only deliveries with an id lower than this (keyset cursor)
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Deliveries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  subscription:
+                    type: object
+                  deliveries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        deliveryId:
+                          type: string
+                          format: uuid
+                        status:
+                          type: string
+                        attempts:
+                          type: integer
+                        lastError:
+                          type: string
+                          nullable: true
+                        nextAttemptAt:
+                          type: integer
+                          nullable: true
+                        updatedAt:
+                          type: string
+                          nullable: true
+                        eventType:
+                          type: string
+                          nullable: true
+                        ledgerSequence:
+                          type: integer
+                          nullable: true
+                        eventId:
+                          type: string
+                          nullable: true
+                  nextBefore:
+                    type: integer
+                    nullable: true
+        '400':
+          description: Invalid status, limit or before
+        '401':
+          description: Unauthorized (missing or invalid admin API key)
+        '404':
+          description: Unknown webhook subscription
 
   /api/admin/backfill:
     post:
@@ -841,7 +1418,24 @@ paths:
                     type: string
       responses:
         '200':
-          description: Subscription created successfully
+          description: >
+            Subscription created or refreshed. `signing_secret` (64 hex
+            characters) is present only when this call created the
+            subscription's delivery signing secret; it is never returned again
+            (#1140).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  subscription:
+                    type: object
+                  signing_secret:
+                    type: string
+                  traceId:
+                    type: string
         '400':
           description: Validation error
 
@@ -869,10 +1463,93 @@ paths:
         '400':
           description: Validation error
 
+  /api/webhooks/test:
+    post:
+      summary: Send a test ping to a webhook endpoint
+      description: Admin-only. Delivers a synthetic event to the given URL without creating a delivery row or touching subscription failure counters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - contract_id
+                - webhook_url
+              properties:
+                contract_id:
+                  type: string
+                webhook_url:
+                  type: string
+      responses:
+        '200':
+          description: Test ping result
+        '400':
+          description: Validation error
+        '401':
+          description: Missing or invalid admin key
+        '429':
+          description: Rate limit exceeded
+
+  /api/admin/webhook-deliveries/replay:
+    post:
+      summary: Replay dead webhook deliveries
+      description: Admin-only. Resets dead (or matching) webhook deliveries so the retry sweep picks them up again.
+      responses:
+        '200':
+          description: Deliveries reset for replay
+        '400':
+          description: Validation error
+        '401':
+          description: Missing or invalid admin key
+
+  /api/admin/audit-log:
+    get:
+      summary: List admin audit log entries
+      description: Admin-only. Returns recorded administrative actions, newest first.
+      security:
+        - AdminApiKeyAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+                  entries:
+                    type: array
+                    description: Deprecated top-level copy of data
+                  auditLog:
+                    type: array
+                    description: Deprecated top-level copy of data
+        '400':
+          description: Validation error
+        '401':
+          description: Missing or invalid admin key
+
   /api/webhooks/subscriptions:
     get:
       summary: List webhook subscriptions for a contract
-      description: Webhook URL query strings are masked in the response (#705).
+      description: Webhook URLs are redacted in responses/logs (host + fingerprint only; path/query secrets are never returned).
       security:
         - ApiKeyAuth: []
       parameters:
@@ -888,3 +1565,293 @@ paths:
           description: contract_id is missing
         '401':
           description: Unauthorized (missing or invalid API key)
+
+  /api/tokens/{contractId}:
+    get:
+      summary: Resolve SEP-41 token metadata
+      description: >
+        Returns the cached on-chain symbol, name and decimals for a token
+        contract, so clients can format raw i128 amounts. Public read-only;
+        success responses are cacheable for one hour.
+      parameters:
+        - name: contractId
+          in: path
+          required: true
+          description: Stellar token contract address (C... 56 chars)
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Resolved token metadata
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: public, max-age=3600
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      contractId:
+                        type: string
+                      symbol:
+                        type: string
+                        description: >
+                          Raw symbol() reported by the contract, not verified.
+                          Empty when the contract has no symbol().
+                      name:
+                        type: string
+                      decimals:
+                        type: integer
+                        minimum: 0
+                        maximum: 18
+                      label:
+                        type: string
+                        description: >
+                          Display label keyed by contract ID. "Unknown Stellar
+                          Token" for contracts that are not verified, whatever
+                          their symbol.
+                      verified:
+                        type: boolean
+                        description: >
+                          True only when the contract ID is a known token on the
+                          configured network.
+        '400':
+          description: Invalid contract id
+        '404':
+          description: Contract does not implement the token interface
+        '429':
+          description: Rate limit exceeded
+        '502':
+          description: The Soroban RPC failed, so nothing is known about the token
+        '504':
+          description: The Soroban RPC timed out
+
+  /api/stats:
+    get:
+      summary: Platform statistics
+      description: Aggregate indexed job and event counts for the admin dashboard.
+      responses:
+        '200':
+          description: Statistics snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  stats:
+                    type: object
+  /api/client-errors:
+    post:
+      summary: Report frontend error
+      description: Ingests scrubbed browser client errors for monitoring. Accepted reports return 204.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, message]
+              properties:
+                source:
+                  type: string
+                  enum: [api, tx, render, unhandled]
+                message:
+                  type: string
+                  maxLength: 500
+                route:
+                  type: string
+                status:
+                  type: integer
+                  minimum: 100
+                  maximum: 599
+                requestId:
+                  type: string
+      responses:
+        '204':
+          description: Client error report accepted
+        '400':
+          description: Malformed JSON or invalid error report
+        '413':
+          description: Payload exceeds the 4 kB limit
+        '415':
+          description: Content type is not application/json
+        '429':
+          description: Rate limit exceeded
+
+  /api/csp-report:
+    post:
+      summary: Content Security Policy violation report
+      description: Ingests CSP violation reports in application/csp-report or application/reports+json format.
+      requestBody:
+        required: true
+        content:
+          application/csp-report:
+            schema:
+              type: object
+          application/reports+json:
+            schema:
+              type: array
+              items:
+                type: object
+      responses:
+        '204':
+          description: CSP report accepted
+        '400':
+          description: Malformed JSON or payload exceeds 8 kB limit
+        '429':
+          description: Rate limit exceeded
+
+  /api/disputes/{disputeId}:
+    get:
+      summary: Get dispute state for a milestone
+      description: Retrieves dispute state using get_dispute_info, milestone info, and party addresses.
+      parameters:
+        - name: disputeId
+          in: path
+          required: true
+          description: "Dispute identifier formatted as <contractId>:<milestoneIndex>"
+          schema:
+            type: string
+            example: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC:0"
+      responses:
+        '200':
+          description: Dispute state retrieved successfully
+        '400':
+          description: Invalid dispute ID format
+        '404':
+          description: Milestone has never been disputed or dispute not found
+        '429':
+          description: Rate limit exceeded
+
+  /api/disputes/{disputeId}/history:
+    get:
+      summary: Get dispute event timeline for a milestone
+      description: Retrieves chronological timeline of dispute events for the requested milestone.
+      parameters:
+        - name: disputeId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC:0"
+      responses:
+        '200':
+          description: Dispute event history retrieved successfully
+        '400':
+          description: Invalid dispute ID format
+        '404':
+          description: Milestone has never been disputed
+        '429':
+          description: Rate limit exceeded
+
+  /api/disputes/{disputeId}/evidence:
+    get:
+      summary: Get dispute evidence events for a milestone
+      description: Retrieves evidence submission events for the requested milestone.
+      parameters:
+        - name: disputeId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC:0"
+      responses:
+        '200':
+          description: Dispute evidence list retrieved successfully
+        '400':
+          description: Invalid dispute ID format
+        '404':
+          description: Milestone has never been disputed
+        '429':
+          description: Rate limit exceeded
+
+  /api/notifications/email:
+    post:
+      summary: Subscribe an email address to per-contract notifications
+      description: >
+        Unauthenticated, double opt-in. Stores a pending subscription for the
+        contract and sends a confirmation email; no notifications are delivered
+        until the confirmation link is opened. Rate limited per IP and per email
+        address, with a cap on active/pending subscriptions per address. Disabled
+        (503) when SMTP_URL is unset (#1044).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - contract_id
+                - email
+              properties:
+                contract_id:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                event_types:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - delivered
+                      - approved
+                      - disputed
+                      - auto_release_available
+      responses:
+        '200':
+          description: Confirmation email sent
+        '400':
+          description: Validation error
+        '429':
+          description: Rate limit or per-email subscription cap exceeded
+        '503':
+          description: Email notifications are not enabled
+
+  /api/notifications/email/confirm:
+    get:
+      summary: Confirm an email notification subscription
+      description: Completes the double opt-in using the token from the confirmation email.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Subscription confirmed
+        '400':
+          description: Missing token, or invalid/expired token
+        '503':
+          description: Email notifications are not enabled
+
+  /unsubscribe:
+    get:
+      summary: One-click unsubscribe from email notifications
+      description: Deletes the email subscription identified by the unsubscribe token.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Unsubscribed successfully
+        '400':
+          description: Missing token
+        '404':
+          description: Subscription not found
+        '503':
+          description: Email notifications are not enabled
