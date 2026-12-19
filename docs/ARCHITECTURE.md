@@ -92,6 +92,7 @@ Legend:
 | `src/routes/jobs/claim-auto-release.ts` | live | — |
 | `src/routes/jobs/create-job-draft.ts` | live | — |
 | `src/routes/jobs/dedupe.ts` | live | — |
+| `src/routes/jobs/deliverable.ts` | live | — |
 | `src/routes/jobs/errors.ts` | live | — |
 | `src/routes/jobs/get-job.ts` | live | — |
 | `src/routes/jobs/history-csv.ts` | live | — |

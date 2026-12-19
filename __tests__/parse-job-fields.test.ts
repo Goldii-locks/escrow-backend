@@ -65,6 +65,9 @@ describe("parseJobFromResult (#863)", () => {
       funded: true,
       autoReleaseSeconds: 604800,
       fundingMode: null,
+      pausedByAdmin: false,
+      pausedByEmergency: false,
+      cancelLocked: false,
       fundedAt: null,
       acceptedCount: null,
       milestones: [
@@ -138,6 +141,9 @@ describe("parseJobFromResult validation (#1081)", () => {
       funded: null,
       autoReleaseSeconds: null,
       fundingMode: null,
+      pausedByAdmin: false,
+      pausedByEmergency: false,
+      cancelLocked: false,
       fundedAt: null,
       acceptedCount: null,
       milestones: [

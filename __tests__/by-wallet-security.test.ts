@@ -15,6 +15,8 @@ jest.unstable_mockModule("../src/indexer/db.js", () => ({
   getEventsByContract: jest.fn(),
   saveJobDraft: jest.fn(),
   getJobDraftById: jest.fn(),
+  saveDeliverable: jest.fn(),
+  getLatestDeliverable: jest.fn(),
 }));
 
 const { default: router } = await import("../src/routes/jobs.js");

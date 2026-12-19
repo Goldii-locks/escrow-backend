@@ -156,6 +156,9 @@ describe("GET /api/jobs/:contractId – real ScVal decoding (#597)", () => {
       funded: true,
       autoReleaseSeconds: null,
       fundingMode: null,
+      pausedByAdmin: false,
+      pausedByEmergency: false,
+      cancelLocked: false,
       fundedAt: null,
       acceptedCount: null,
       milestones: [

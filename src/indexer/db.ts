@@ -4985,3 +4985,109 @@ export function pruneOldAuditLogs(database?: Database.Database): number {
     .run();
   return result.changes;
 }
+
+// ---------------------------------------------------------------------------
+// Deliverable storage (#1152)
+// ---------------------------------------------------------------------------
+
+export interface StoredDeliverable {
+  contract_id: string;
+  milestone_index: number;
+  hash: string;
+  link: string | null;
+  note: string | null;
+  file_base64: string | null;
+  file_type: string | null;
+  file_name: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function ensureDeliverablesTable(): void {
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS deliverables (
+      contract_id TEXT NOT NULL,
+      milestone_index INTEGER NOT NULL,
+      hash TEXT NOT NULL,
+      link TEXT,
+      note TEXT,
+      file_base64 TEXT,
+      file_type TEXT,
+      file_name TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (contract_id, milestone_index, hash)
+    )
+  `);
+}
+
+export function saveDeliverable(input: {
+  contractId: string;
+  milestoneIndex: number;
+  hash: string;
+  link?: string | null;
+  note?: string | null;
+  fileBase64?: string | null;
+  fileType?: string | null;
+  fileName?: string | null;
+}): StoredDeliverable {
+  ensureDeliverablesTable();
+  const now = Math.floor(Date.now() / 1000);
+  getDb()
+    .prepare(
+      `INSERT INTO deliverables (
+        contract_id, milestone_index, hash, link, note, file_base64, file_type, file_name, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(contract_id, milestone_index, hash) DO UPDATE SET
+        link = excluded.link,
+        note = excluded.note,
+        file_base64 = excluded.file_base64,
+        file_type = excluded.file_type,
+        file_name = excluded.file_name,
+        updated_at = excluded.updated_at`
+    )
+    .run(
+      input.contractId,
+      input.milestoneIndex,
+      input.hash,
+      input.link ?? null,
+      input.note ?? null,
+      input.fileBase64 ?? null,
+      input.fileType ?? null,
+      input.fileName ?? null,
+      now,
+      now,
+    );
+
+  return getDeliverable(input.contractId, input.milestoneIndex, input.hash)!;
+}
+
+function getDeliverable(
+  contractId: string,
+  milestoneIndex: number,
+  hash: string,
+): StoredDeliverable | null {
+  ensureDeliverablesTable();
+  const row = getDb()
+    .prepare(
+      `SELECT contract_id, milestone_index, hash, link, note, file_base64, file_type, file_name, created_at, updated_at
+       FROM deliverables WHERE contract_id = ? AND milestone_index = ? AND hash = ?`
+    )
+    .get(contractId, milestoneIndex, hash) as StoredDeliverable | undefined;
+  return row ?? null;
+}
+
+export function getLatestDeliverable(
+  contractId: string,
+  milestoneIndex: number,
+): StoredDeliverable | null {
+  ensureDeliverablesTable();
+  const row = getDb()
+    .prepare(
+      `SELECT contract_id, milestone_index, hash, link, note, file_base64, file_type, file_name, created_at, updated_at
+       FROM deliverables WHERE contract_id = ? AND milestone_index = ?
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(contractId, milestoneIndex) as StoredDeliverable | undefined;
+  return row ?? null;
+}

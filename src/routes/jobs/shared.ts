@@ -196,6 +196,63 @@ const decodedJobSchema = z.object({
   ),
 });
 
+export interface EscrowStateFlags {
+  pausedByAdmin: boolean;
+  pausedByEmergency: boolean;
+  cancelLocked: boolean;
+}
+
+const DEFAULT_ESCROW_STATE_FLAGS: EscrowStateFlags = {
+  pausedByAdmin: false,
+  pausedByEmergency: false,
+  cancelLocked: false,
+};
+
+function parseEscrowStateFlags(value: unknown): EscrowStateFlags {
+  if (!value || typeof value !== "object") return { ...DEFAULT_ESCROW_STATE_FLAGS };
+  const obj = value as Record<string, unknown>;
+  const pickBool = (...keys: string[]): boolean => {
+    for (const key of keys) {
+      const v = obj[key];
+      if (typeof v === "boolean") return v;
+      // Some decoders may represent enums/flags as tagged objects; handle common case.
+      if (v && typeof v === "object" && "tag" in (v as Record<string, unknown>)) {
+        const tag = String((v as Record<string, unknown>).tag).toLowerCase();
+        if (tag === "true") return true;
+        if (tag === "false") return false;
+      }
+    }
+    return false;
+  };
+
+  // The contract's EscrowState nests these as `paused.{admin,emergency}` and
+  // `cancel.locked`; the flat names are accepted too.
+  const nested = (key: string): Record<string, unknown> => {
+    const v = obj[key];
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  };
+  const paused = nested("paused");
+  const cancel = nested("cancel");
+
+  return {
+    pausedByAdmin:
+      paused.admin === true || pickBool("pausedByAdmin", "paused_by_admin", "admin_paused"),
+    pausedByEmergency:
+      paused.emergency === true ||
+      pickBool("pausedByEmergency", "paused_by_emergency", "emergency_paused"),
+    cancelLocked:
+      cancel.locked === true ||
+      pickBool("cancelLocked", "cancel_locked", "cancellation_locked", "is_cancel_locked"),
+  };
+}
+
+/** Decode the pause/cancel-lock flags from an already simulated get_escrow_state result. */
+export function escrowStateFlagsFromResult(result: { result?: { retval?: unknown } }): EscrowStateFlags {
+  const retval = result.result?.retval;
+  if (!retval) return { ...DEFAULT_ESCROW_STATE_FLAGS };
+  return parseEscrowStateFlags(scValToNative(retval as Parameters<typeof scValToNative>[0]));
+}
+
 export const parseJobFromResult = (result: { result?: { retval?: unknown } }, contractId: string) => {
   if (!("result" in result) || !result.result?.retval) return null;
 
@@ -254,6 +311,7 @@ export const parseJobFromResult = (result: { result?: { retval?: unknown } }, co
     }),
     autoReleaseSeconds:
       job.auto_release_seconds == null ? null : Number(job.auto_release_seconds),
+    ...DEFAULT_ESCROW_STATE_FLAGS,
   };
 };
 

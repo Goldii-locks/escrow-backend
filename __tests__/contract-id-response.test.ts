@@ -184,11 +184,31 @@ describe("GET /api/jobs/:contractId – response format and status codes", () =>
       fundingMode: null,
       fundedAt: null,
       acceptedCount: null,
+      pausedByAdmin: false,
+      pausedByEmergency: false,
+      cancelLocked: false,
       milestones: [{
         index: 0, amount: "100", releasedAmount: null, status: "Delivered",
         deliveredAt: null, funded: null, specHash: null, deliverable: null, dueAt: null, extensionSeconds: 0,
       }],
     });
+  });
+
+  it("returns pause and cancel-lock flags from get_escrow_state", async () => {
+    // get_escrow_state nests the flags under `paused` and `cancel`.
+    const retval = jobScVal([{ amount: 100n, status: "Delivered" }], true, {
+      escrow_flags: { paused_admin: true, paused_emergency: false, cancel_locked: true },
+    });
+    mockSimulateTransaction.mockResolvedValueOnce({ result: { retval } });
+
+    const res = await request(buildApp())
+      .get(`/api/jobs/${VALID_CONTRACT}`)
+      .expect(200);
+
+    expect(mockSimulateTransaction).toHaveBeenCalledTimes(1);
+    expect(res.body.data.pausedByAdmin).toBe(true);
+    expect(res.body.data.pausedByEmergency).toBe(false);
+    expect(res.body.data.cancelLocked).toBe(true);
   });
 });
 

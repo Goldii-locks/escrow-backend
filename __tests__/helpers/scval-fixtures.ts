@@ -17,6 +17,8 @@ export function jobScVal(
     funding_mode?: "Upfront" | "PerMilestone";
     funded_at?: bigint;
     accepted_count?: number;
+    /** get_escrow_state nests these under `paused` and `cancel`. */
+    escrow_flags?: { paused_admin?: boolean; paused_emergency?: boolean; cancel_locked?: boolean };
     milestones_extra?: Array<{ due_at?: bigint; funded?: boolean; released_amount?: bigint; delivered_at?: bigint }>;
   },
 ): xdr.ScVal {
@@ -52,6 +54,11 @@ export function jobScVal(
   }
   if (extra?.accepted_count !== undefined) {
     entries.push(new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("accepted_count"), val: xdr.ScVal.scvU32(extra.accepted_count) }));
+  }
+  if (extra?.escrow_flags) {
+    const f = extra.escrow_flags;
+    entries.push(new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("paused"), val: nativeToScVal({ admin: f.paused_admin ?? false, emergency: f.paused_emergency ?? false }) }));
+    entries.push(new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("cancel"), val: nativeToScVal({ locked: f.cancel_locked ?? false, approval_mask: 0 }) }));
   }
   return xdr.ScVal.scvMap(entries);
 }

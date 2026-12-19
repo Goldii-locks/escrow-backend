@@ -14,6 +14,7 @@ import {
   isValidStellarContractId,
   server,
   parseJobFromResult,
+  escrowStateFlagsFromResult,
   type ParsedJob,
   convertScValToNativeStrings,
   maskAddress,
@@ -299,7 +300,11 @@ router.get(
           throw new SimError(status, message);
         }
 
-        return parseJobFromResult(result, contractId);
+        const base = parseJobFromResult(result, contractId);
+        if (!base) return null;
+        // Older contracts answered via get_job carry no lock flags.
+        const flags = escrowStateFlagsFromResult(method === "get_escrow_state" ? result : {});
+        return { ...base, ...flags };
       });
 
       if (source !== "rpc") {

@@ -19,6 +19,8 @@ jest.unstable_mockModule("../src/indexer/db.js", () => ({
   getEventsByContract: jest.fn(),
   saveJobDraft: jest.fn(),
   getJobDraftById: jest.fn(),
+  saveDeliverable: jest.fn(),
+  getLatestDeliverable: jest.fn(),
 }));
 
 jest.unstable_mockModule("../src/utils/logger.js", () => ({

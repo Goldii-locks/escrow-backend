@@ -44,9 +44,7 @@ export const INFLOW_EVENT_TYPES = [
 export const OUTFLOW_EVENT_TYPES = [
   "approve",
   "claim",
-  "splitref",
   "arbsplit",
-  "epspltref",
   "cxlspref",
   "admovrls",
   "admovrf",
@@ -79,9 +77,7 @@ export const AMOUNT_CARRYING_EVENT_TYPES = [
   "ms_incr",
   "approve",
   "claim",
-  "splitref",
   "arbsplit",
-  "epspltref",
   "cxlspref",
   "admovrls",
   "admovrf",
@@ -93,6 +89,63 @@ export const AMOUNT_CARRYING_EVENT_TYPES = [
   "withdraw",
   "sweep",
 ] as const;
+
+function requireField(
+  data: Record<string, unknown>,
+  eventType: string,
+  field: string,
+): string | number | bigint {
+  const value = data[field];
+  if (value === undefined || value === null) {
+    throw new Error(`${eventType} event is missing field "${field}"`);
+  }
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") {
+    throw new Error(`${eventType} event field "${field}" is not numeric`);
+  }
+  return value;
+}
+
+function isCxlsprefPreview(data: Record<string, unknown>): boolean {
+  return data.preview === true || data.is_preview === true || data.applied === false;
+}
+
+function outflowAmountsForEvent(
+  eventType: string,
+  data: Record<string, unknown>,
+): Array<string | number | bigint> {
+  switch (eventType) {
+    case "arbsplit":
+      // ArbitrationSplitAppliedEvent: all three leave the contract.
+      return [
+        requireField(data, eventType, "client_refund"),
+        requireField(data, eventType, "freelancer_payout"),
+        requireField(data, eventType, "arbiter_fee_amount"),
+      ];
+    case "cxlspref":
+      // CancelSplitRefundCalculatedEvent: only count actual payouts.
+      if (isCxlsprefPreview(data)) return ["0"];
+      return [
+        requireField(data, eventType, "client_refund"),
+        requireField(data, eventType, "freelancer_payout"),
+      ];
+    case "admstrm":
+      // AdminOverrideStreamingReleaseEvent.
+      return [
+        requireField(data, eventType, "client_refund"),
+        requireField(data, eventType, "freelancer_payout"),
+      ];
+    case "adtxrls":
+      // AdminOverrideTaxReleaseEvent.
+      return [
+        requireField(data, eventType, "net_amount"),
+        requireField(data, eventType, "tax_amount"),
+      ];
+    default: {
+      const field = EVENT_AMOUNT_FIELDS[eventType] ?? "amount";
+      return [requireField(data, eventType, field)];
+    }
+  }
+}
 
 export type ReconciliationStatus = "match" | "mismatch" | "error";
 
@@ -172,12 +225,7 @@ function extractAmounts(
       continue;
     }
 
-    const field = EVENT_AMOUNT_FIELDS[row.event_type] ?? "amount";
-    const value = data[field];
-    if (value === undefined || value === null) {
-      throw new Error(`${row.event_type} event is missing field "${field}"`);
-    }
-    amounts.push(value as string | number);
+    amounts.push(...outflowAmountsForEvent(row.event_type, data));
   }
   return amounts;
 }

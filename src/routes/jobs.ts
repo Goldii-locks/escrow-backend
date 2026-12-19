@@ -11,6 +11,7 @@ import timeRemainingRouter from "./jobs/time-remaining.js";
 import claimAutoReleaseRouter from "./jobs/claim-auto-release.js";
 import submitRouter from "./jobs/submit.js";
 import txStatusRouter from "./jobs/tx-status.js";
+import deliverableRouter from "./jobs/deliverable.js";
 
 const router = Router();
 
@@ -24,6 +25,7 @@ router.use(historyRouter);
 router.use(whitelistRouter);
 router.use(buildTxRouter);
 router.use(txStatusRouter);
+router.use(deliverableRouter);
 router.use(getJobRouter);
 router.use(partialReleaseRouter);
 router.use(timeRemainingRouter);
