@@ -2,6 +2,8 @@ import Database from "better-sqlite3";
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
+import { get as httpGet } from "node:http";
+import type { AddressInfo } from "node:net";
 import { initSchema, setDb, insertEvent, closeDb } from "../src/indexer/db.js";
 import jobRoutes from "../src/routes/jobs.js";
 import { parseCsvLine } from "../src/utils/csv-serializer.js";
@@ -63,6 +65,100 @@ describe("GET /api/jobs/:contractId/history.csv (#959)", () => {
     expect(row2[6].startsWith("'+")).toBe(true);
     expect(row2[4]).toBe("123");
     expect(row2[8]).toBe("tx2");
+    expect(res.text).toBe(
+      [
+        "ledger,timestamp_utc,event_type,milestone_index,amount,amount_display,from,to,tx_hash",
+        "10,1970-01-01T00:16:40.000Z,init,,,,'=EVIL,GFREELANCER,tx1",
+        "11,1970-01-01T00:16:41.000Z,fund,0,123,,'+FROM,TO,tx2",
+        "",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("GET /api/jobs/:contractId/history.csv – backpressure handling", () => {
+  it("bounds queued CSV bytes and stops iterating when the client disconnects", async () => {
+    const contractId = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
+    for (let ledger = 1; ledger <= 300; ledger++) {
+      insertEvent(contractId, "fund", ledger, ledger, JSON.stringify({ amount: "123" }));
+    }
+
+    const maxQueuedBytes = 8 * 1024;
+    let bufferedBytes = 0;
+    let iteratorRows = 0;
+    let iteratorClosed = false;
+    let notifyBlocked!: () => void;
+    let notifyClosed!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      notifyBlocked = resolve;
+    });
+    const responseClosed = new Promise<void>((resolve) => {
+      notifyClosed = resolve;
+    });
+
+    const app = express();
+    app.use((_req, res, next) => {
+      res.once("close", notifyClosed);
+      const originalWrite = res.write.bind(res);
+      res.write = ((chunk: string | Uint8Array) => {
+        const byteLength =
+          typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+        if (bufferedBytes + byteLength > maxQueuedBytes) {
+          notifyBlocked();
+          return false;
+        }
+        bufferedBytes += byteLength;
+        return originalWrite(chunk);
+      }) as typeof res.write;
+      next();
+    });
+    app.use("/api/jobs", jobRoutes);
+
+    const originalPrepare = testDb.prepare.bind(testDb);
+    jest.spyOn(testDb, "prepare").mockImplementation((sql: string) => {
+      const statement = originalPrepare(sql);
+      if (sql.includes("SELECT * FROM events") && sql.includes("ORDER BY ledger_sequence")) {
+        const originalIterate = statement.iterate.bind(statement);
+        statement.iterate = (...args: Parameters<typeof statement.iterate>) =>
+          (function* () {
+            try {
+              for (const row of originalIterate(...args)) {
+                iteratorRows++;
+                yield row;
+              }
+            } finally {
+              iteratorClosed = true;
+            }
+          })();
+      }
+      return statement;
+    });
+
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await new Promise<void>((resolve) => server.once("listening", resolve));
+      const { port } = server.address() as AddressInfo;
+      const clientRequest = httpGet(
+        `http://127.0.0.1:${port}/api/jobs/${contractId}/history.csv`,
+        (response) => response.pause(),
+      );
+      clientRequest.on("error", () => {});
+
+      await blocked;
+      expect(bufferedBytes).toBeLessThanOrEqual(maxQueuedBytes);
+      expect(iteratorRows).toBeLessThan(300);
+
+      clientRequest.destroy();
+      await responseClosed;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(iteratorClosed).toBe(true);
+      expect(iteratorRows).toBeLessThan(300);
+    } finally {
+      jest.restoreAllMocks();
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 });
 
