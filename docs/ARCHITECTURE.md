@@ -68,6 +68,7 @@ Legend:
 | `src/middleware/adminAuth.ts` | live | — |
 | `src/middleware/api-version.ts` | live | — |
 | `src/middleware/apiKeyAuth.ts` | live | — |
+| `src/middleware/audit.ts` | live | — |
 | `src/middleware/create-job-draft-validation.ts` | live | — |
 | `src/middleware/error-handler.ts` | live | — |
 | `src/middleware/global-cors.ts` | live | — |
