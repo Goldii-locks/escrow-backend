@@ -149,7 +149,14 @@ export function createApp(): express.Express {
   app.use("/api/v1/csp-report", cspReportRoutes);
   app.use("/api/csp-report", cspReportRoutes);
 
-  app.use(express.json({ limit: config.jsonBodyLimit }));
+  const jsonParser = express.json({ limit: config.jsonBodyLimit });
+  app.use((req, res, next) => {
+    // Deliverable uploads may include base64 files and enforce their own limit.
+    if (/^\/api(?:\/v1)?\/jobs\/[^/]+\/deliverable\/?$/.test(req.path) && req.method === "POST") {
+      return next();
+    }
+    return jsonParser(req, res, next);
+  });
 
   app.get("/health", (_req, res) => {
     res.json({

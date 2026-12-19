@@ -690,6 +690,93 @@ paths:
         '429':
           description: Rate limit exceeded (JOB_CONTRACT_RATE_MAX)
 
+  /api/jobs/{contractId}/deliverable:
+    post:
+      summary: Store milestone deliverable metadata/content
+      description: Stores off-chain deliverable content keyed by contract, milestone index, and content hash.
+      parameters:
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [milestone_index, hash]
+              properties:
+                milestone_index:
+                  type: integer
+                  minimum: 0
+                hash:
+                  type: string
+                  description: SHA-256 hex of the deliverable content.
+                link:
+                  type: string
+                  nullable: true
+                note:
+                  type: string
+                  nullable: true
+                fileBase64:
+                  type: string
+                  nullable: true
+                fileType:
+                  type: string
+                  nullable: true
+                fileName:
+                  type: string
+                  nullable: true
+      responses:
+        '201':
+          description: Deliverable stored
+        '400':
+          description: Invalid payload or hash mismatch
+        '404':
+          description: Job not found
+        '413':
+          description: Deliverable too large
+        '415':
+          description: Unsupported file type
+        '429':
+          description: Rate limit exceeded
+
+  /api/jobs/{contractId}/deliverable/{milestoneIndex}:
+    get:
+      summary: Get stored milestone deliverable
+      description: Returns the latest deliverable for a milestone. Only job client, freelancer, or arbiter may access.
+      parameters:
+        - name: contractId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: milestoneIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+        - name: address
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Requester address; must be a job party.
+      responses:
+        '200':
+          description: Deliverable
+        '400':
+          description: Invalid parameters
+        '403':
+          description: Requester is not a job party
+        '404':
+          description: Job or deliverable not found
+        '429':
+          description: Rate limit exceeded
+
   /api/jobs/{contractId}/whitelist:
     get:
       summary: Get whitelisted tokens for contract
