@@ -174,11 +174,10 @@ router.get("/email/confirm", (req: Request, res: Response) => {
 });
 
 // ---------------------------------------------------------------------------
-// GET /unsubscribe?token=... – one-click unsubscribe (mounted at the root)
+// GET /api/notifications/email/unsubscribe?token=... – one-click unsubscribe
+// (also mounted at the legacy root /unsubscribe for emails already sent)
 // ---------------------------------------------------------------------------
-export const unsubscribeRouter = Router();
-
-unsubscribeRouter.get("/unsubscribe", (req: Request, res: Response) => {
+function handleUnsubscribe(req: Request, res: Response): void {
   if (!isEmailNotificationsEnabled()) {
     sendError(res, DISABLED_RESPONSE.status, DISABLED_RESPONSE.error);
     return;
@@ -197,6 +196,11 @@ unsubscribeRouter.get("/unsubscribe", (req: Request, res: Response) => {
 
   logger.info("Email subscription removed via one-click unsubscribe");
   sendSuccess(res, { message: "Unsubscribed successfully" });
-});
+}
+
+router.get("/email/unsubscribe", handleUnsubscribe);
+
+export const unsubscribeRouter = Router();
+unsubscribeRouter.get("/unsubscribe", handleUnsubscribe);
 
 export default router;

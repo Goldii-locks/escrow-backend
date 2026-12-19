@@ -76,7 +76,7 @@ export function buildConfirmUrl(token: string): string {
 
 /** Absolute one-click unsubscribe link for a subscription token. */
 export function buildUnsubscribeUrl(token: string): string {
-  return `${config.emailPublicBaseUrl}/unsubscribe?token=${encodeURIComponent(token)}`;
+  return `${config.emailPublicBaseUrl}/api/notifications/email/unsubscribe?token=${encodeURIComponent(token)}`;
 }
 
 /** Render one lifecycle notification (text + HTML, both incl. unsubscribe). */
