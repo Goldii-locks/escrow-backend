@@ -1051,12 +1051,24 @@ paths:
                 properties:
                   success:
                     type: boolean
+                  data:
+                    type: object
+                    properties:
+                      retried:
+                        type: integer
+                      recovered:
+                        type: integer
+                      stillFailing:
+                        type: integer
                   retried:
                     type: integer
+                    description: Deprecated top-level copy of data.retried
                   recovered:
                     type: integer
+                    description: Deprecated top-level copy of data.recovered
                   stillFailing:
                     type: integer
+                    description: Deprecated top-level copy of data.stillFailing
         '401':
           description: Unauthorized (missing or invalid admin API key)
         '500':
@@ -1564,16 +1576,49 @@ paths:
     get:
       summary: List admin audit log entries
       description: Admin-only. Returns recorded administrative actions, newest first.
+      security:
+        - AdminApiKeyAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          schema:
+            type: string
       responses:
         '200':
           description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+                  entries:
+                    type: array
+                    description: Deprecated top-level copy of data
+                  auditLog:
+                    type: array
+                    description: Deprecated top-level copy of data
+        '400':
+          description: Validation error
         '401':
           description: Missing or invalid admin key
 
   /api/webhooks/subscriptions:
     get:
       summary: List webhook subscriptions for a contract
-      description: Webhook URL query strings are masked in the response (#705).
+      description: Webhook URLs are redacted in responses/logs (host + fingerprint only; path/query secrets are never returned).
       security:
         - ApiKeyAuth: []
       parameters:

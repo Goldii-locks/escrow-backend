@@ -11,6 +11,7 @@ import { requireAdmin } from "../middleware/adminAuth.js";
 import { auditAction } from "../middleware/audit.js";
 import { webhookLimiter } from "../middleware/rateLimiter.js";
 import { deliverToUrl } from "../indexer/webhook-delivery.js";
+import { redactWebhookUrl } from "../utils/log-redaction.js";
 import {
   dispatchSubscribe,
   dispatchUnsubscribe,
@@ -19,17 +20,6 @@ import {
 // The unreachable src/indexer/webhook_dispatcher.ts was removed as part of this fix.
 
 const router = Router();
-
-function maskWebhookUrlQuery(webhookUrl: string): string {
-  try {
-    const url = new URL(webhookUrl);
-    url.search = "";
-    return url.toString();
-  } catch {
-    const queryIndex = webhookUrl.indexOf("?");
-    return queryIndex === -1 ? webhookUrl : webhookUrl.slice(0, queryIndex);
-  }
-}
 
 function parseEventTypes(eventTypes: string): unknown[] {
   if (eventTypes === "*") return ["*"];
@@ -64,7 +54,7 @@ router.get("/subscriptions", requireApiKey, (req, res) => {
 
   const subscriptions = getSubscriptionsForContract(contractId).map((subscription) => ({
     id: subscription.id,
-    webhook_url: maskWebhookUrlQuery(subscription.webhook_url),
+    webhook_url: redactWebhookUrl(subscription.webhook_url),
     event_types: parseEventTypes(subscription.event_types),
     filters: parseFilters(subscription.filters_json),
     created_at: subscription.created_at,

@@ -121,6 +121,31 @@ export function redactUrlsInText(text: string): string {
   });
 }
 
+/** Hex chars kept from a webhook URL fingerprint. */
+const WEBHOOK_URL_FINGERPRINT_LENGTH = 8;
+
+/**
+ * Redact a stored webhook URL for admin/listing responses and logs.
+ *
+ * Many receivers (e.g. chat/automation webhooks) carry the secret in the path,
+ * so only scheme and host are preserved. The path/query/fragment are replaced
+ * with a short fingerprint derived from the full URL so operators can still
+ * distinguish subscriptions on the same host without seeing the secret.
+ */
+export function redactWebhookUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.host) return INVALID_URL_PLACEHOLDER;
+    const fingerprint = createHash("sha256")
+      .update(parsed.toString())
+      .digest("hex")
+      .slice(0, WEBHOOK_URL_FINGERPRINT_LENGTH);
+    return `${parsed.protocol}//${parsed.host}/…${fingerprint}`;
+  } catch {
+    return INVALID_URL_PLACEHOLDER;
+  }
+}
+
 /** Max characters of an untrusted, unvalidated value kept in a log line. */
 const UNTRUSTED_LOG_PREFIX_LENGTH = 8;
 

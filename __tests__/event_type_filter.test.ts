@@ -14,6 +14,7 @@ import {
   type WebhookSubscription,
 } from "../src/indexer/db.js";
 import logger from "../src/utils/logger.js";
+import { redactWebhookUrl } from "../src/utils/log-redaction.js";
 
 const CONTRACT_A =
   "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
@@ -198,7 +199,7 @@ describe("event_type_filter – Transaction Isolation", () => {
         "addSubscription failed – transaction rolled back",
         expect.objectContaining({
           contractId: CONTRACT_A,
-          webhookUrl: WEBHOOK_URL_A,
+          webhookUrl: redactWebhookUrl(WEBHOOK_URL_A),
           error: "Simulated SELECT failure after INSERT",
         })
       );
@@ -305,7 +306,7 @@ describe("event_type_filter – Transaction Isolation", () => {
         "removeSubscription failed – transaction rolled back",
         expect.objectContaining({
           contractId: CONTRACT_A,
-          webhookUrl: WEBHOOK_URL_A,
+          webhookUrl: redactWebhookUrl(WEBHOOK_URL_A),
           error: "Simulated DB prepare failure",
         })
       );

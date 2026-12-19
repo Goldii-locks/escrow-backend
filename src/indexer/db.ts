@@ -7,6 +7,7 @@ import NodeCache from "node-cache";
 import logger from "../utils/logger.js";
 import { config } from "../config.js";
 import { safeCacheSet } from "../utils/cache.js";
+import { redactWebhookUrl } from "../utils/log-redaction.js";
 import {
   getSqliteSchemaManagerFailureMonitor,
 } from "./sqlite_schema_manager.js";
@@ -3786,7 +3787,7 @@ export function addSubscription(
   } catch (err) {
     logger.error("addSubscription failed – transaction rolled back", {
       contractId,
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       error: err instanceof Error ? err.message : String(err),
     });
     throw err;
@@ -3816,7 +3817,7 @@ export function removeSubscription(contractId: string, webhookUrl: string): bool
   } catch (err) {
     logger.error("removeSubscription failed – transaction rolled back", {
       contractId,
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       error: err instanceof Error ? err.message : String(err),
     });
     throw err;

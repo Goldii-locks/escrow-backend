@@ -3,6 +3,7 @@ import express from "express";
 import request from "supertest";
 import Database from "better-sqlite3";
 import { requireApiKey } from "../src/middleware/apiKeyAuth.js";
+import { redactWebhookUrl } from "../src/utils/log-redaction.js";
 
 const dispatchSubscribe = jest.fn((_input: unknown, _traceId: string) => subscribeResult);
 const dispatchUnsubscribe = jest.fn((_input: unknown, _traceId: string) => unsubscribeResult);
@@ -133,7 +134,7 @@ describe("GET /api/webhooks/subscriptions and mutation failure paths (#949)", ()
     const url = res.body.data.subscriptions[0].webhook_url;
     expect(url).not.toContain("token");
     expect(url).not.toContain("secret");
-    expect(url).toContain("https://example.com/hook");
+    expect(url).toBe(redactWebhookUrl("https://example.com/hook?token=secret&x=1"));
   });
 
   it("falls back to string stripping for an unparsable stored URL", async () => {
@@ -144,7 +145,7 @@ describe("GET /api/webhooks/subscriptions and mutation failure paths (#949)", ()
       .set("x-api-key", "listing-key")
       .expect(200);
 
-    expect(res.body.data.subscriptions[0].webhook_url).toBe("not a url");
+    expect(res.body.data.subscriptions[0].webhook_url).toBe(redactWebhookUrl("not a url?token=secret"));
   });
 
   it("parses a '*' wildcard and malformed event_types", async () => {
@@ -163,8 +164,8 @@ describe("GET /api/webhooks/subscriptions and mutation failure paths (#949)", ()
         s.event_types,
       ])
     );
-    expect(byUrl.get("https://example.com/wildcard")).toEqual(["*"]);
-    expect(byUrl.get("https://example.com/broken")).toEqual([]);
+    expect(byUrl.get(redactWebhookUrl("https://example.com/wildcard"))).toEqual(["*"]);
+    expect(byUrl.get(redactWebhookUrl("https://example.com/broken"))).toEqual([]);
   });
 
   it("requires contract_id on the listing route", async () => {

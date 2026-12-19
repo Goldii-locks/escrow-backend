@@ -4,6 +4,7 @@ import request from "supertest";
 import express from "express";
 import { runMigrations, setDb, addSubscription, insertEvent } from "../src/indexer/db.js";
 import { webhookDeliveryId } from "../src/indexer/webhook-delivery.js";
+import { redactWebhookUrl } from "../src/utils/log-redaction.js";
 
 process.env.ADMIN_API_KEY = "test-admin-key";
 
@@ -84,7 +85,7 @@ describe("GET /api/admin/webhook-subscriptions/:id/deliveries (#941)", () => {
 
   it("masks the webhook URL query string", async () => {
     const res = await get(`/api/admin/webhook-subscriptions/${subId}/deliveries`).expect(200);
-    expect(res.body.data.subscription.webhook_url).toBe("https://hooks.example.com/in?***");
+    expect(res.body.data.subscription.webhook_url).toBe(redactWebhookUrl("https://hooks.example.com/in?token=secret"));
     expect(JSON.stringify(res.body)).not.toContain("secret");
   });
 

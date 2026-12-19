@@ -33,7 +33,7 @@ import {
 
 import { z } from "zod";
 import { contractIdSchema } from "../schemas/jobs.js";
-import { validate } from "../middleware/validate.js";
+import { validate, type RequestWithValidatedQuery } from "../middleware/validate.js";
 import {
   getAllContracts,
   registerContract,
@@ -43,6 +43,7 @@ import {
 import { sendError, sendSuccess } from "../utils/api-response.js";
 import logger from "../utils/logger.js";
 import { formatError } from "../utils/format-error.js";
+import { redactWebhookUrl } from "../utils/log-redaction.js";
 import { collectIndexerMetrics } from "../indexer/indexer_metrics_collector.js";
 import { sendOpsAlert } from "../utils/ops-alerts.js";
 
@@ -160,6 +161,17 @@ const contractParamSchema = z.object({
   contractId: contractIdSchema,
 });
 
+const adminJobsQuerySchema = z.object({
+  status: z.enum(["disputed", "active", "completed"]).optional(),
+  cursor: z.string().trim().min(1).max(256).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(20),
+});
+
+const adminAuditLogQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  before: z.string().trim().min(1).max(256).optional(),
+});
+
 router.get("/contracts", (_req, res) => {
   const contracts = getAllContracts().map((c) => ({
     contractId: c.contract_id,
@@ -208,22 +220,26 @@ router.delete("/contracts/:contractId", validate(contractParamSchema, "params"),
 
 /**
  * ledgerLag (chain head - lastIndexedLedger) requires an RPC call, so cache it
- * for a few seconds to avoid hitting the RPC on every status refresh. An RPC
- * failure reports ledgerLag as null instead of failing the whole status call.
+ * for a few seconds to avoid hitting the RPC on every status refresh. Cache the
+ * chain head (not the lag) so the lag reflects a changing lastIndexedLedger, and
+ * cache failures too so an outage does not retry the RPC on every refresh.
  */
 const LEDGER_LAG_CACHE_TTL_MS = 5000;
-let ledgerLagCache: { value: number; at: number } | null = null;
+let ledgerLagCache: { chainHead: number | null; at: number } | null = null;
 
 async function getLedgerLagCached(lastIndexedLedger: number): Promise<number | null> {
   const now = Date.now();
   if (ledgerLagCache && now - ledgerLagCache.at < LEDGER_LAG_CACHE_TTL_MS) {
-    return ledgerLagCache.value;
+    return ledgerLagCache.chainHead === null
+      ? null
+      : ledgerLagCache.chainHead - lastIndexedLedger;
   }
   try {
-    const lag = (await getLatestLedgerSequence()) - lastIndexedLedger;
-    ledgerLagCache = { value: lag, at: now };
-    return lag;
+    const chainHead = await getLatestLedgerSequence();
+    ledgerLagCache = { chainHead, at: now };
+    return chainHead - lastIndexedLedger;
   } catch (err) {
+    ledgerLagCache = { chainHead: null, at: now };
     logger.warn("Could not read chain head for indexer status", { error: formatError(err) });
     return null;
   }
@@ -252,22 +268,19 @@ router.get("/indexer-status", async (_req, res) => {
 
 // GET /api/admin/webhook-subscriptions - every webhook subscription,
 // including the ones that were auto-disabled after repeated delivery
-// failures (#701).
+// failures (#701). Webhook URLs are redacted (host + fingerprint) so secrets
+// embedded in the path or query are never returned.
 router.get("/webhook-subscriptions", (_req, res) => {
+  const redact = <T extends { webhook_url: string }>(rows: T[]): (Omit<T, "webhook_url"> & { webhook_url: string })[] =>
+    rows.map((row) => ({ ...row, webhook_url: redactWebhookUrl(row.webhook_url) }));
   const data = {
-    subscriptions: getSubscriptions(),
-    active: getActiveSubscriptions(),
-    disabled: getDisabledSubscriptions(),
+    subscriptions: redact(getSubscriptions()),
+    active: redact(getActiveSubscriptions()),
+    disabled: redact(getDisabledSubscriptions()),
   };
   // Deprecated: the same keys are kept at the top level alongside `data` (#874).
   sendSuccess(res, data, { legacy: data });
 });
-
-/** Hide credentials that integrators put in webhook URL query strings. */
-function maskUrlQuery(url: string): string {
-  const i = url.indexOf("?");
-  return i === -1 ? url : `${url.slice(0, i)}?***`;
-}
 
 // POST /api/admin/webhook-subscriptions/:id/rotate-secret - replace the
 // subscription's delivery signing secret and return the new one, once
@@ -319,7 +332,7 @@ router.get("/webhook-subscriptions/:id/deliveries", (req, res) => {
       subscription: {
         id: subscription.id,
         contract_id: subscription.contract_id,
-        webhook_url: maskUrlQuery(subscription.webhook_url),
+        webhook_url: redactWebhookUrl(subscription.webhook_url),
         consecutive_failures: subscription.consecutive_failures,
         disabled_at: subscription.disabled_at,
         last_error: subscription.last_error,
@@ -411,15 +424,11 @@ router.get("/overview", (_req, res) => {
   }
 });
 
-router.get("/jobs", (req, res) => {
-  const status = typeof req.query.status === "string" ? req.query.status : undefined;
-  const cursor = typeof req.query.cursor === "string" ? req.query.cursor : undefined;
-  const limit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : undefined;
-  if (status && !["disputed", "active", "completed"].includes(status)) {
-    return sendError(res, 400, "status must be disputed, active, or completed");
-  }
+router.get("/jobs", validate(adminJobsQuerySchema, "query"), (req, res) => {
+  const { status, cursor, limit } = (req as RequestWithValidatedQuery)
+    .validatedQuery as z.infer<typeof adminJobsQuerySchema>;
   try {
-    const result = getAdminJobs({ status: status as "disputed" | "active" | "completed" | undefined, cursor, limit });
+    const result = getAdminJobs({ status, cursor, limit });
     // Deprecated: the same keys are kept at the top level alongside `data` (#874).
     sendSuccess(res, result, { legacy: { ...result } });
   } catch (err) {
@@ -435,25 +444,22 @@ router.post("/undecodable-events/retry", async (req, res) => {
   try {
     const { retryUndecodableEvents } = await import("../indexer/poller.js");
     const result = await retryUndecodableEvents();
-    res.json({ success: true, ...result });
+    sendSuccess(res, result, { legacy: { ...result } });
   } catch (err) {
     logger.error("Failed to retry undecodable events", { error: formatError(err) });
-    res.status(500).json({ success: false, error: "Internal server error" });
+    sendError(res, 500, "Internal server error");
   }
 });
 
-router.get("/audit-log", (req, res) => {
-  const limit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : undefined;
-  const before = typeof req.query.before === "string" ? req.query.before : undefined;
+router.get("/audit-log", validate(adminAuditLogQuerySchema, "query"), (req, res) => {
+  const { limit, before } = (req as RequestWithValidatedQuery)
+    .validatedQuery as z.infer<typeof adminAuditLogQuerySchema>;
   try {
-    const entries = getAdminAuditLogs({
-      limit: typeof limit === "number" && Number.isFinite(limit) ? limit : undefined,
-      before,
-    });
-    res.json({ success: true, entries, auditLog: entries, logs: entries });
+    const entries = getAdminAuditLogs({ limit, before });
+    sendSuccess(res, entries, { legacy: { entries, auditLog: entries, logs: entries } });
   } catch (err) {
     logger.error("Failed to list admin audit log", { error: formatError(err) });
-    res.status(500).json({ success: false, error: "Internal server error" });
+    sendError(res, 500, "Internal server error");
   }
 });
 

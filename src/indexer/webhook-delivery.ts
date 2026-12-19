@@ -11,6 +11,7 @@ import {
 } from "./db.js";
 import logger from "../utils/logger.js";
 import { sendOpsAlert } from "../utils/ops-alerts.js";
+import { redactWebhookUrl } from "../utils/log-redaction.js";
 import {
   assertDeliveryTargetAllowed,
   createPinnedDispatcher,
@@ -228,7 +229,7 @@ export async function deliverToUrl(
   );
   if (!targetCheck.ok) {
     logger.warn("Webhook delivery blocked by URL guard", {
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       eventId: event.id,
       reason: targetCheck.error,
     });
