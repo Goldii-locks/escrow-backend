@@ -10,6 +10,7 @@ import clientErrorRoutes from "./routes/client-errors.js";
 import cspReportRoutes from "./routes/csp-report.js";
 import disputeRoutes from "./routes/disputes.js";
 import walletRoutes from "./routes/wallets.js";
+import metricsRoutes from "./routes/metrics.js";
 import arbiterRoutes from "./routes/arbiters.js";
 import arbiterProfileRoutes from "./routes/arbiter-profile.js";
 import { generalLimiter } from "./middleware/rateLimiter.js";
@@ -163,6 +164,7 @@ export function createApp(): express.Express {
 
   // Readiness reflects the database and the poller; /health stays pure liveness.
   app.get("/ready", readinessHandler);
+  app.use("/metrics", metricsRoutes);
 
   app.use("/api", legacyApiDeprecation);
   app.use("/api", generalLimiter);
