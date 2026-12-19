@@ -1,11 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
-import {
-  Contract,
-  TransactionBuilder,
-  nativeToScVal,
-  scValToNative,
-} from "@stellar/stellar-sdk";
+import { nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import NodeCache from "node-cache";
 import { config } from "../config.js";
 import { safeCacheSet } from "../utils/cache.js";
@@ -17,11 +12,10 @@ import { sendError, sendSuccess } from "../utils/api-response.js";
 import { isValidStellarContractId } from "../utils/stellar.js";
 import {
   server,
-  simulationSource,
+  buildSimulationTx,
   classifySimError,
   SimError,
 } from "../utils/soroban-call.js";
-import { getInclusionFee } from "../utils/fee-helper.js";
 import { maskAddress, convertScValToNativeStrings, parseJobFromResult } from "./jobs/shared.js";
 import { getCachedJobState, JOB_STATE_CACHE_TTL_S } from "../indexer/job-state-cache.js";
 import { getDb, EventDbRow } from "../indexer/db.js";
@@ -41,6 +35,22 @@ const inFlightDisputeRequests = new Map<string, Promise<unknown>>();
 export function resetDisputeStateCache(): void {
   disputeStateCache.flushAll();
   inFlightDisputeRequests.clear();
+  lastJobLookupWarnAt.clear();
+}
+
+/** One warning per contract per minute, so a degraded RPC cannot flood logs. */
+const JOB_LOOKUP_WARN_INTERVAL_MS = 60_000;
+const lastJobLookupWarnAt = new Map<string, number>();
+
+function warnJobLookupFailed(contractId: string, err: unknown): void {
+  const now = Date.now();
+  const last = lastJobLookupWarnAt.get(contractId) ?? 0;
+  if (now - last < JOB_LOOKUP_WARN_INTERVAL_MS) return;
+  lastJobLookupWarnAt.set(contractId, now);
+  logger.warn("Could not resolve dispute job state", {
+    contractId,
+    error: formatError(err),
+  });
 }
 
 export function parseDisputeId(disputeId: string): {
@@ -87,9 +97,16 @@ function getIndexedEventsForMilestone(
     .prepare(
       `SELECT * FROM events
        WHERE contract_id = ?
+         AND event_type IN ('dispute', 'dispute_raised', 'evidence', 'evidence_submitted',
+                            'dispescal', 'dispute_escalated', 'resolve', 'arbsplit',
+                            'dispute_resolved')
+         AND (
+           CAST(json_extract(data_json, '$.milestone_index') AS INTEGER) = ?
+           OR CAST(json_extract(data_json, '$.milestoneIndex') AS INTEGER) = ?
+         )
        ORDER BY ledger_sequence ASC, id ASC`,
     )
-    .all(contractId) as EventDbRow[];
+    .all(contractId, milestoneIndex, milestoneIndex) as EventDbRow[];
 
   const matched: Array<{ row: EventDbRow; data: Record<string, unknown> }> = [];
   for (const row of rows) {
@@ -144,20 +161,11 @@ router.get(
 
       if (!requestPromise) {
         requestPromise = (async (): Promise<Record<string, unknown> | null> => {
-          const contract = new Contract(contractId);
-          const account = simulationSource();
-          const tx = new TransactionBuilder(account, {
-            fee: await getInclusionFee(server),
-            networkPassphrase: config.networkPassphrase,
-          })
-            .addOperation(
-              contract.call(
-                "get_dispute_info",
-                nativeToScVal(milestoneIndex, { type: "u32" }),
-              ),
-            )
-            .setTimeout(30)
-            .build();
+          const tx = buildSimulationTx(
+            contractId,
+            "get_dispute_info",
+            nativeToScVal(milestoneIndex, { type: "u32" }),
+          );
 
           const result = await server.simulateTransaction(tx);
 
@@ -207,36 +215,33 @@ router.get(
         return;
       }
 
-      // Also get job state to include milestone details and party addresses
-      let jobClient = "";
-      let jobFreelancer = "";
-      let jobArbiter = "";
+      // Also get job state to include milestone details and party addresses.
+      // Unresolved parties stay null so callers can distinguish "unknown"
+      // from an empty string.
+      let jobClient: string | null = null;
+      let jobFreelancer: string | null = null;
+      let jobArbiter: string | null = null;
       let milestoneInfo: unknown = { index: milestoneIndex };
+      let jobLookupFailed = false;
 
       try {
         const { value: job } = await getCachedJobState(contractId, async () => {
-          const contract = new Contract(contractId);
-          const account = simulationSource();
-          const tx = new TransactionBuilder(account, {
-            fee: await getInclusionFee(server),
-            networkPassphrase: config.networkPassphrase,
-          })
-            .addOperation(contract.call("get_job"))
-            .setTimeout(30)
-            .build();
+          const tx = buildSimulationTx(contractId, "get_job");
           const resSim = await server.simulateTransaction(tx);
           return parseJobFromResult(resSim as Parameters<typeof parseJobFromResult>[0], contractId);
         });
 
         if (job) {
-          jobClient = job.client;
-          jobFreelancer = job.freelancer;
-          jobArbiter = job.arbiter;
+          jobClient = job.client || null;
+          jobFreelancer = job.freelancer || null;
+          jobArbiter = job.arbiter || null;
           if (job.milestones && job.milestones[milestoneIndex]) {
             milestoneInfo = job.milestones[milestoneIndex];
           }
         }
-      } catch {
+      } catch (err) {
+        jobLookupFailed = true;
+        warnJobLookupFailed(contractId, err);
         // Fall back to DB addresses if get_job simulation fails
       }
 
@@ -251,14 +256,20 @@ router.get(
         if (initRow) {
           try {
             const initData = JSON.parse(initRow.data_json) as Record<string, string>;
-            jobClient = jobClient || initData.client || "";
-            jobFreelancer = jobFreelancer || initData.freelancer || "";
-            jobArbiter = jobArbiter || initData.arbiter || "";
+            jobClient = jobClient || initData.client || null;
+            jobFreelancer = jobFreelancer || initData.freelancer || null;
+            jobArbiter = jobArbiter || initData.arbiter || null;
           } catch {
             // ignore
           }
         }
       }
+
+      const partial =
+        jobLookupFailed ||
+        jobClient === null ||
+        jobFreelancer === null ||
+        jobArbiter === null;
 
       const responsePayload: Record<string, unknown> = {
         disputeId: rawDisputeId,
@@ -272,6 +283,7 @@ router.get(
           freelancer: jobFreelancer,
           arbiter: jobArbiter,
         },
+        ...(partial ? { partial: true } : {}),
         milestone: milestoneInfo,
         dispute: disputeData,
         ...(typeof disputeData === "object" && disputeData !== null

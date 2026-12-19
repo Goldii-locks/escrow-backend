@@ -1,7 +1,7 @@
 import { Router } from "express";
-import type { Request, Response } from "express";
 import { randomUUID } from "crypto";
-import { requireAdmin, type AdminRequest } from "../middleware/adminAuth.js";
+import { requireAdmin } from "../middleware/adminAuth.js";
+import { auditAction } from "../middleware/audit.js";
 import {
   getIndexerStatusData,
   getSubscriptions,
@@ -38,7 +38,6 @@ import {
   getAllContracts,
   registerContract,
   deregisterContract,
-  recordAdminAuditLog,
   getAdminAuditLogs,
 } from "../indexer/db.js";
 import { sendError, sendSuccess } from "../utils/api-response.js";
@@ -49,45 +48,6 @@ import { collectIndexerMetrics } from "../indexer/indexer_metrics_collector.js";
 const router = Router();
 
 router.use(requireAdmin);
-
-type TargetResolver = string | null | undefined | ((req: Request) => unknown);
-type ParamsResolver = unknown;
-
-function isCallableResolver(val: unknown): val is (req: Request) => unknown {
-  return typeof val === "function";
-}
-
-function auditAction(
-  req: Request,
-  res: Response,
-  action: string,
-  targetOrFn: TargetResolver,
-  paramsOrFn?: ParamsResolver,
-): void {
-  res.on("finish", () => {
-    try {
-      const adminReq = req as AdminRequest;
-      const keyIndex = adminReq.adminKeyIndex ?? 0;
-      const rawTarget = isCallableResolver(targetOrFn) ? targetOrFn(req) : targetOrFn;
-      const target = Array.isArray(rawTarget)
-        ? rawTarget.join(",")
-        : (rawTarget !== undefined && rawTarget !== null ? String(rawTarget) : null);
-      const params = isCallableResolver(paramsOrFn) ? paramsOrFn(req) : (paramsOrFn ?? req.body);
-      recordAdminAuditLog({
-        key_index: keyIndex,
-        request_id: req.id ?? null,
-        method: req.method,
-        path: req.originalUrl || req.path,
-        action,
-        target,
-        params,
-        status: res.statusCode,
-      });
-    } catch (err) {
-      logger.error("Failed to record admin audit log", { error: formatError(err) });
-    }
-  });
-}
 
 type BackfillJob = HistoricalImportResult & {
   jobId: string;
