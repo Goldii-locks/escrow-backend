@@ -116,6 +116,7 @@ Legend:
 | `src/utils/api-keys.ts` | live | — |
 | `src/utils/api-response.ts` | live | — |
 | `src/utils/audit_ledger_sum_checker.ts` | live | — |
+| `src/utils/auth-rejection-log.ts` | live | — |
 | `src/utils/cache.ts` | live | — |
 | `src/utils/contract-errors.ts` | live | — |
 | `src/utils/csv-serializer.ts` | live | — |

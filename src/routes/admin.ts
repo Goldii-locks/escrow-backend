@@ -44,6 +44,7 @@ import { sendError, sendSuccess } from "../utils/api-response.js";
 import logger from "../utils/logger.js";
 import { formatError } from "../utils/format-error.js";
 import { collectIndexerMetrics } from "../indexer/indexer_metrics_collector.js";
+import { sendOpsAlert } from "../utils/ops-alerts.js";
 
 const router = Router();
 
@@ -55,6 +56,7 @@ type BackfillJob = HistoricalImportResult & {
   startLedger: number;
   endLedger: number;
   contractId?: string;
+  error?: string;
 };
 
 let backfillJob: BackfillJob | null = null;
@@ -111,9 +113,27 @@ router.post("/backfill", validate(backfillBodySchema, "body"), async (req, res) 
           backfillJob = { ...job, ...result, status: "done" };
         }
       },
-      () => {
+      (err: unknown) => {
+        const error = formatError(err);
+        logger.error("Historical backfill failed", { jobId: job.jobId, error });
+        sendOpsAlert({
+          severity: "warning",
+          title: "Historical backfill failed",
+          details: {
+            jobId: job.jobId,
+            startLedger: job.startLedger,
+            endLedger: job.endLedger,
+            ...(job.contractId ? { contractId: job.contractId } : {}),
+            error,
+          },
+          dedupKey: `backfill-failed:${job.jobId}`,
+        });
         if (backfillJob?.jobId === job.jobId) {
-          backfillJob = { ...backfillJob, status: "failed" };
+          backfillJob = {
+            ...backfillJob,
+            status: "failed",
+            error: error.slice(0, 500),
+          };
         }
       },
     );
@@ -342,6 +362,10 @@ router.post(
   "/webhook-deliveries/replay",
   validate(replayDeliveriesBodySchema, "body"),
   (req, res) => {
+    auditAction(req, res, "replay_webhook_deliveries", () => {
+      const body = req.body as { ids?: number[]; subscription_id?: number; status?: string; since?: number };
+      return body.subscription_id ?? body.status ?? (body.ids ? body.ids.join(",") : null);
+    }, () => req.body);
     const { ids, subscription_id, status, since } = req.body as {
       ids?: number[];
       subscription_id?: number;
@@ -406,7 +430,8 @@ router.get("/jobs", (req, res) => {
 
 // POST /api/admin/undecodable-events/retry - re-decode events that were parked
 // after a decoder failure, now that a fix is deployed (#933).
-router.post("/undecodable-events/retry", async (_req, res) => {
+router.post("/undecodable-events/retry", async (req, res) => {
+  auditAction(req, res, "retry_undecodable_events", null, () => ({}));
   try {
     const { retryUndecodableEvents } = await import("../indexer/poller.js");
     const result = await retryUndecodableEvents();

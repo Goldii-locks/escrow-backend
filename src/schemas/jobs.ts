@@ -349,11 +349,14 @@ export const buildTxBodySchema = z.object({
   sourceAddress: stellarAccountField("sourceAddress"),
 });
 
+const SUBMIT_MAX_XDR_BASE64_CHARS = 16384;
+
 /** POST /submit body */
 export const submitBodySchema = z.object({
   signedXdr: z
     .string({ error: (iss) => (iss.input === undefined ? "signedXdr is required" : "signedXdr must be a string") })
     .min(1, "signedXdr cannot be empty")
+    .max(SUBMIT_MAX_XDR_BASE64_CHARS, `signedXdr must not exceed ${SUBMIT_MAX_XDR_BASE64_CHARS} characters`)
     .refine((v) => !/\s/.test(v), {
       message: "signedXdr must not contain whitespace",
     })

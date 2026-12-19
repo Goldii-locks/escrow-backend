@@ -108,6 +108,10 @@ router.post("/subscribe", webhookLimiter, requireAdmin, (req, res) => {
 router.post("/test", webhookLimiter, requireAdmin, async (req, res) => {
   const contractId = req.body?.contract_id;
   const webhookUrl = req.body?.webhook_url;
+  auditAction(req, res, "test_webhook_subscription", () => (typeof contractId === "string" ? contractId : null), () => ({
+    contract_id: typeof contractId === "string" ? contractId : null,
+    webhook_url: typeof webhookUrl === "string" ? webhookUrl.split("?")[0] : null,
+  }));
   if (typeof contractId !== "string" || contractId.trim().length === 0) {
     return sendError(res, 400, "contract_id is required");
   }
