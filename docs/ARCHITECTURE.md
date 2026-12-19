@@ -46,6 +46,8 @@ Legend:
 | `src/app.ts` | live | — |
 | `src/config.ts` | live | — |
 | `src/index.ts` | live | — |
+| `src/indexer/arbiter-disputes.ts` | live | — |
+| `src/indexer/arbiters.ts` | live | — |
 | `src/indexer/db.ts` | live | — |
 | `src/indexer/email-delivery.ts` | live | — |
 | `src/indexer/event_type_filter.ts` | live | — |
@@ -77,6 +79,8 @@ Legend:
 | `src/middleware/validate.ts` | live | — |
 | `src/readiness.ts` | live | — |
 | `src/routes/admin.ts` | live | — |
+| `src/routes/arbiter-profile.ts` | live | — |
+| `src/routes/arbiters.ts` | live | — |
 | `src/routes/client-errors.ts` | live | — |
 | `src/routes/csp-report.ts` | live | — |
 | `src/routes/disputes.ts` | live | — |
@@ -136,6 +140,7 @@ Legend:
 | `src/utils/token_decimals_converter.ts` | live | — |
 | `src/utils/token-metadata.ts` | live | — |
 | `src/utils/trust-proxy.ts` | live | — |
+| `src/utils/wallet-cursor.ts` | live | — |
 | `src/utils/webhook_dispatcher.ts` | live | — |
 | `src/utils/webhook_signature_verifier.ts` | live | — |
 | `src/utils/webhook-url-guard.ts` | live | — |
