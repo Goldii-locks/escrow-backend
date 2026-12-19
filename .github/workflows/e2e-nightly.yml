@@ -49,7 +49,7 @@ jobs:
       # soroban-sdk refuses plain `cargo build` for contracts; it has to be
       # `stellar contract build`. Same version as escrow-contract's E2E.
       - name: Install stellar-cli
-        uses: stellar/stellar-cli@v30.0.1
+        uses: stellar/stellar-cli@v30.1.0
 
       - name: Cache cargo
         uses: actions/cache@v6
