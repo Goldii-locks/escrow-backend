@@ -32,16 +32,14 @@ import { getActiveServer } from "./poller.js";
 export const INFLOW_EVENT_TYPES = ["fund"] as const;
 
 /**
- * Event types counted as outflows from the escrow. The amount field used for
- * each type is listed in `EVENT_AMOUNT_FIELDS`; types not listed there use
- * `amount`.
+ * Event types counted as outflows from the escrow. Amount extraction is
+ * type-specific because some on-chain events carry multiple amount fields.
+ * Topics must match the contract's emitted event types.
  */
 export const OUTFLOW_EVENT_TYPES = [
   "approve",
   "claim",
-  "splitref",
   "arbsplit",
-  "epspltref",
   "cxlspref",
   "admovrls",
   "admovrf",
@@ -54,6 +52,63 @@ export const OUTFLOW_EVENT_TYPES = [
 const EVENT_AMOUNT_FIELDS: Partial<Record<string, string>> = {
   fund: "total_amount",
 };
+
+function requireField(
+  data: Record<string, unknown>,
+  eventType: string,
+  field: string,
+): string | number | bigint {
+  const value = data[field];
+  if (value === undefined || value === null) {
+    throw new Error(`${eventType} event is missing field "${field}"`);
+  }
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") {
+    throw new Error(`${eventType} event field "${field}" is not numeric`);
+  }
+  return value;
+}
+
+function isCxlsprefPreview(data: Record<string, unknown>): boolean {
+  return data.preview === true || data.is_preview === true || data.applied === false;
+}
+
+function outflowAmountsForEvent(
+  eventType: string,
+  data: Record<string, unknown>,
+): Array<string | number | bigint> {
+  switch (eventType) {
+    case "arbsplit":
+      // ArbitrationSplitAppliedEvent: all three leave the contract.
+      return [
+        requireField(data, eventType, "client_refund"),
+        requireField(data, eventType, "freelancer_payout"),
+        requireField(data, eventType, "arbiter_fee_amount"),
+      ];
+    case "cxlspref":
+      // CancelSplitRefundCalculatedEvent: only count actual payouts.
+      if (isCxlsprefPreview(data)) return ["0"];
+      return [
+        requireField(data, eventType, "client_refund"),
+        requireField(data, eventType, "freelancer_payout"),
+      ];
+    case "admstrm":
+      // AdminOverrideStreamingReleaseEvent.
+      return [
+        requireField(data, eventType, "client_refund"),
+        requireField(data, eventType, "freelancer_payout"),
+      ];
+    case "adtxrls":
+      // AdminOverrideTaxReleaseEvent.
+      return [
+        requireField(data, eventType, "net_amount"),
+        requireField(data, eventType, "tax_amount"),
+      ];
+    default: {
+      const field = EVENT_AMOUNT_FIELDS[eventType] ?? "amount";
+      return [requireField(data, eventType, field)];
+    }
+  }
+}
 
 export type ReconciliationStatus = "match" | "mismatch" | "error";
 
@@ -92,18 +147,13 @@ function extractAmounts(
 
   const amounts: Array<string | number | bigint> = [];
   for (const row of rows) {
-    const field = EVENT_AMOUNT_FIELDS[row.event_type] ?? "amount";
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(row.data_json) as Record<string, unknown>;
     } catch {
       throw new Error(`events row for ${row.event_type} has invalid data_json`);
     }
-    const value = data[field];
-    if (value === undefined || value === null) {
-      throw new Error(`${row.event_type} event is missing field "${field}"`);
-    }
-    amounts.push(value as string | number);
+    amounts.push(...outflowAmountsForEvent(row.event_type, data));
   }
   return amounts;
 }
