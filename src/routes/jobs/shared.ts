@@ -160,9 +160,15 @@ const decodedAddressSchema = z
 /** scValToNative yields bigint for 64-bit and wider integers, number below. */
 const decodedIntegerSchema = z.union([z.bigint(), z.number().int()]);
 
+const decodedEnumSchema = z.union([
+  z.string(),
+  z.tuple([z.string()]).transform(([s]) => s),
+]);
+
 /**
- * The contract's Job struct as decoded by scValToNative (#1081). `nullish`
- * fields may be missing (older contracts) or void, and are returned as null.
+ * The contract's Job / EscrowState struct as decoded by scValToNative (#1081).
+ * `nullish` fields may be missing (older contracts) or void, and are returned
+ * as null. Accepts both get_job and get_escrow_state shapes.
  */
 const decodedJobSchema = z.object({
   client: decodedAddressSchema,
@@ -171,13 +177,17 @@ const decodedJobSchema = z.object({
   token: decodedAddressSchema,
   funded: z.boolean().nullish(),
   auto_release_seconds: decodedIntegerSchema.nullish(),
+  funding_mode: decodedEnumSchema.nullish(),
+  funded_at: decodedIntegerSchema.nullish(),
+  accepted_count: decodedIntegerSchema.nullish(),
   milestones: z.array(
     z.object({
       amount: decodedIntegerSchema,
       // Unit enum variants decode to a one-element array, e.g. ["Pending"].
-      status: z.union([z.string(), z.tuple([z.string()]).transform(([s]) => s)]),
+      status: decodedEnumSchema,
       released_amount: decodedIntegerSchema.nullish(),
       delivered_at: decodedIntegerSchema.nullish(),
+      due_at: decodedIntegerSchema.nullish(),
       funded: z.boolean().nullish(),
       spec_hash: z.unknown().optional(),
       deliverable: z.unknown().optional(),
@@ -208,13 +218,17 @@ export const parseJobFromResult = (result: { result?: { retval?: unknown } }, co
     freelancer: job.freelancer,
     arbiter: job.arbiter,
     token: job.token,
+    fundingMode: job.funding_mode ?? null,
     funded: job.funded ?? null,
+    fundedAt: job.funded_at == null ? null : Number(job.funded_at) * 1000,
+    acceptedCount: job.accepted_count == null ? null : Number(job.accepted_count),
     milestones: job.milestones.map((m, i): ParsedMilestone => ({
       index: i,
       amount: String(m.amount),
       releasedAmount: m.released_amount == null ? null : String(m.released_amount),
       status: m.status,
       deliveredAt: m.delivered_at == null ? null : Number(m.delivered_at),
+      dueAt: m.due_at == null ? null : Number(m.due_at),
       funded: m.funded ?? null,
       specHash: hashToHex(m.spec_hash),
       deliverable: hashToHex(m.deliverable),
@@ -235,6 +249,8 @@ export interface ParsedMilestone {
   status: string;
   /** Ledger timestamp (seconds) of delivery; 0 when not delivered. */
   deliveredAt: number | null;
+  /** Ledger timestamp (seconds) deadline, or null when unset. */
+  dueAt: number | null;
   funded: boolean | null;
   /** Lowercase hex, or null when unset / all zeroes. */
   specHash: string | null;

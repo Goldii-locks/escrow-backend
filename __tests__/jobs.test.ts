@@ -155,11 +155,14 @@ describe("GET /api/jobs/:contractId – real ScVal decoding (#597)", () => {
       token: TOKEN,
       funded: true,
       autoReleaseSeconds: null,
+      fundingMode: null,
+      fundedAt: null,
+      acceptedCount: null,
       milestones: [
         { index: 0, amount: "500", status: "Pending" },
         { index: 1, amount: big.toString(), status: "Released" },
       ].map((m) => ({
-        ...m, releasedAmount: null, deliveredAt: null, funded: null, specHash: null, deliverable: null,
+        ...m, releasedAmount: null, deliveredAt: null, funded: null, specHash: null, deliverable: null, dueAt: null,
       })),
     });
   });

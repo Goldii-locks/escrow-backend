@@ -64,16 +64,19 @@ describe("parseJobFromResult (#863)", () => {
       token: TOKEN,
       funded: true,
       autoReleaseSeconds: 604800,
+      fundingMode: null,
+      fundedAt: null,
+      acceptedCount: null,
       milestones: [
         {
           index: 0, amount: "5000000", releasedAmount: "2000000",
           status: "PartiallyReleased", deliveredAt: 1700000000, funded: true,
-          specHash: "ab".repeat(32), deliverable: "00ff".repeat(16),
+          specHash: "ab".repeat(32), deliverable: "00ff".repeat(16), dueAt: null,
         },
         {
           index: 1, amount: "3000000", releasedAmount: "0",
           status: "Pending", deliveredAt: 0, funded: false,
-          specHash: null, deliverable: null,
+          specHash: null, deliverable: null, dueAt: null,
         },
       ],
     });
@@ -134,10 +137,13 @@ describe("parseJobFromResult validation (#1081)", () => {
       token: TOKEN,
       funded: null,
       autoReleaseSeconds: null,
+      fundingMode: null,
+      fundedAt: null,
+      acceptedCount: null,
       milestones: [
         {
           index: 0, amount: "5", releasedAmount: null, status: "Pending",
-          deliveredAt: null, funded: null, specHash: null, deliverable: null,
+          deliveredAt: null, funded: null, specHash: null, deliverable: null, dueAt: null,
         },
       ],
     });

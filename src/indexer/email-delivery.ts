@@ -23,9 +23,9 @@ import {
 // (subscription_id, event_id) key is the dedup source of truth (#1143).
 
 /**
- * Contract event discriminator -> public notification label. `claim` is the
- * on-chain milestone release (usually reached through auto-release), surfaced
- * to subscribers as "auto-release available".
+ * Contract event discriminator -> public notification label. `claim` is emitted
+ * after the on-chain auto-release transfer completes, so the notification
+ * confirms a completed release.
  */
 export const CONTRACT_EVENT_TO_NOTIFICATION: Record<string, NotificationEventType> = {
   deliver: "delivered",
@@ -79,7 +79,7 @@ function extractMilestoneIndex(dataJson: string): number | undefined {
 
 interface EmailJob {
   subscriptionId: number;
-  eventId: number;
+  eventId: number | string;
   contractId: string;
   type: NotificationEventType;
   milestoneIndex?: number;
@@ -238,6 +238,210 @@ async function processPendingEmailDeliveries(): Promise<void> {
       });
     }
   }
+}
+
+
+const REMINDER_THRESHOLDS_HOURS = [24, 0] as const;
+
+function ensureReminderTable(): void {
+  getDb().exec(`
+    CREATE TABLE IF NOT EXISTS auto_release_reminders (
+      contract_id TEXT NOT NULL,
+      milestone_index INTEGER NOT NULL,
+      threshold_hours INTEGER NOT NULL,
+      deadline_at INTEGER NOT NULL,
+      sent_at INTEGER NOT NULL,
+      PRIMARY KEY (contract_id, milestone_index, threshold_hours, deadline_at)
+    );
+  `);
+}
+
+function wasReminderSent(
+  contractId: string,
+  milestoneIndex: number,
+  thresholdHours: number,
+  deadlineAt: number,
+): boolean {
+  const row = getDb()
+    .prepare(
+      `SELECT 1 FROM auto_release_reminders
+       WHERE contract_id = ? AND milestone_index = ? AND threshold_hours = ? AND deadline_at = ?`,
+    )
+    .get(contractId, milestoneIndex, thresholdHours, deadlineAt);
+  return !!row;
+}
+
+function markReminderSent(
+  contractId: string,
+  milestoneIndex: number,
+  thresholdHours: number,
+  deadlineAt: number,
+): void {
+  getDb()
+    .prepare(
+      `INSERT OR IGNORE INTO auto_release_reminders
+       (contract_id, milestone_index, threshold_hours, deadline_at, sent_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(contractId, milestoneIndex, thresholdHours, deadlineAt, Math.floor(Date.now() / 1000));
+}
+
+function milestoneIsTerminal(contractId: string, milestoneIndex: number): boolean {
+  // Any approve/dispute/claim/resolve/arbsplit after the latest deliver means stop.
+  const row = getDb()
+    .prepare(
+      `SELECT event_type, timestamp, id FROM events
+       WHERE contract_id = ?
+         AND COALESCE(CAST(json_extract(data_json, '$.milestone_index') AS INTEGER), -1) = ?
+       ORDER BY timestamp DESC, id DESC
+       LIMIT 20`,
+    )
+    .all(contractId, milestoneIndex) as Array<{ event_type: string }>;
+  if (row.length === 0) return true;
+  // find latest relevant event
+  for (const ev of row) {
+    if (ev.event_type === "approve" || ev.event_type === "dispute" || ev.event_type === "claim" || ev.event_type === "resolve" || ev.event_type === "dispute_resolved" || ev.event_type === "arbsplit" || ev.event_type === "dispescal") {
+      return true;
+    }
+    if (ev.event_type === "deliver") {
+      return false;
+    }
+    // extend/m_ext etc don't make it terminal; keep scanning
+  }
+  return true;
+}
+
+function latestDeliveriesByMilestone(contractId: string): Array<{ milestoneIndex: number; deliveredAt: number }> {
+  const rows = getDb()
+    .prepare(
+      `SELECT json_extract(data_json, '$.milestone_index') AS mi,
+              COALESCE(CAST(json_extract(data_json, '$.delivered_at') AS INTEGER), timestamp) AS delivered_at
+       FROM events
+       WHERE contract_id = ? AND event_type = 'deliver'
+       ORDER BY timestamp DESC, id DESC`,
+    )
+    .all(contractId) as Array<{ mi: number | null; delivered_at: number | null }>;
+  const seen = new Set<number>();
+  const out: Array<{ milestoneIndex: number; deliveredAt: number }> = [];
+  for (const r of rows) {
+    if (r.mi == null || !Number.isInteger(Number(r.mi))) continue;
+    const mi = Number(r.mi);
+    if (seen.has(mi)) continue;
+    seen.add(mi);
+    if (r.delivered_at == null) continue;
+    out.push({ milestoneIndex: mi, deliveredAt: Number(r.delivered_at) });
+  }
+  return out;
+}
+
+interface ReminderJob {
+  autoReleaseSeconds?: unknown;
+  milestones?: Array<{ index: number; status?: unknown; deliveredAt?: unknown }>;
+}
+
+async function fetchJobForReminders(contractId: string): Promise<ReminderJob | null> {
+  // Local import to avoid circular deps at module load.
+  const { server, buildSimulationTx, parseJobFromResult } = await import("../routes/jobs/shared.js");
+  const simulate = async (method: "get_escrow_state" | "get_job") => {
+    const tx = buildSimulationTx(contractId, method);
+    return server.simulateTransaction(tx);
+  };
+  let result = await simulate("get_escrow_state");
+  if ("error" in result) {
+    const msg = String((result as { error?: unknown }).error);
+    if (/not found|unrecognized|missing|unknown|no such/i.test(msg)) {
+      result = await simulate("get_job");
+    }
+  }
+  if ("error" in result) return null;
+  try {
+    return parseJobFromResult(result as never, contractId) as ReminderJob;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Periodic maintenance: send auto-release reminders for delivered milestones.
+ * - One reminder per (contract, milestone, threshold, deadline) across restarts.
+ * - Deadline is derived from current on-chain state so extensions move it.
+ * - Stops once milestone is approved, disputed or claimed.
+ */
+export async function sendDueAutoReleaseReminders(): Promise<void> {
+  if (!isEmailNotificationsEnabled()) return;
+  const subs = getConfirmedEmailSubscriptions().filter((s) =>
+    subscriptionWants(s, "auto_release_reminder" as NotificationEventType),
+  );
+  if (subs.length === 0) return;
+
+  ensureReminderTable();
+
+  const byContract = new Map<string, EmailSubscription[]>();
+  for (const sub of subs) {
+    const list = byContract.get(sub.contract_id) ?? [];
+    list.push(sub);
+    byContract.set(sub.contract_id, list);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  for (const [contractId, contractSubs] of byContract.entries()) {
+    let job: ReminderJob | null;
+    try {
+      job = await fetchJobForReminders(contractId);
+    } catch (err) {
+      logger.warn("Auto-release reminder: failed to fetch job state", {
+        contractId,
+        error: formatError(err),
+      });
+      continue;
+    }
+    if (!job) continue;
+    const autoReleaseSeconds = Number(job.autoReleaseSeconds ?? 0);
+    if (!Number.isFinite(autoReleaseSeconds) || autoReleaseSeconds <= 0) continue;
+
+    const deliveries = latestDeliveriesByMilestone(contractId);
+    for (const delivery of deliveries) {
+      if (milestoneIsTerminal(contractId, delivery.milestoneIndex)) continue;
+      const milestone = (job.milestones ?? []).find((m) => m.index === delivery.milestoneIndex);
+      if (!milestone) continue;
+      const status = String(milestone.status ?? "");
+      if (status !== "Delivered") continue;
+
+      // Use on-chain deliveredAt when available, else event timestamp.
+      const deliveredAtSec = Number(milestone.deliveredAt ?? delivery.deliveredAt ?? 0);
+      if (!Number.isFinite(deliveredAtSec) || deliveredAtSec <= 0) continue;
+      const deadlineAtSec = deliveredAtSec + autoReleaseSeconds;
+
+      for (const thresholdHours of REMINDER_THRESHOLDS_HOURS) {
+        const thresholdSec = thresholdHours * 3600;
+        const windowStart = deadlineAtSec - thresholdSec;
+        // Send when we're within the window (from windowStart up to 24h after deadline).
+        if (nowSec < windowStart) continue;
+        if (nowSec > deadlineAtSec + 24 * 3600) continue;
+        if (wasReminderSent(contractId, delivery.milestoneIndex, thresholdHours, deadlineAtSec)) continue;
+
+        for (const sub of contractSubs) {
+          enqueueJob({
+            subscriptionId: sub.id,
+            contractId,
+            eventId: `auto-release-reminder:${delivery.milestoneIndex}:${thresholdHours}:${deadlineAtSec}`,
+            type: "auto_release_reminder" as NotificationEventType,
+            milestoneIndex: delivery.milestoneIndex,
+          });
+        }
+        markReminderSent(contractId, delivery.milestoneIndex, thresholdHours, deadlineAtSec);
+        logger.info("Auto-release reminder enqueued", {
+          contractId,
+          milestoneIndex: delivery.milestoneIndex,
+          thresholdHours,
+          deadlineAtSec,
+        });
+      }
+    }
+  }
+
+  await processing;
 }
 
 /**

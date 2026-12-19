@@ -181,9 +181,12 @@ describe("GET /api/jobs/:contractId – response format and status codes", () =>
       token: TOKEN,
       funded: true,
       autoReleaseSeconds: null,
+      fundingMode: null,
+      fundedAt: null,
+      acceptedCount: null,
       milestones: [{
         index: 0, amount: "100", releasedAmount: null, status: "Delivered",
-        deliveredAt: null, funded: null, specHash: null, deliverable: null,
+        deliveredAt: null, funded: null, specHash: null, deliverable: null, dueAt: null,
       }],
     });
   });
@@ -259,6 +262,7 @@ describe("GET /api/jobs/:contractId – logging traces", () => {
     await request(buildApp()).get(`/api/jobs/${VALID_CONTRACT}`);
     expect(errorSpy).toHaveBeenCalledWith("Failed to fetch job", {
       contractId: VALID_CONTRACT,
+      method: "get_escrow_state",
       error: "host unreachable",
     });
   });

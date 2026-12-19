@@ -5,12 +5,14 @@ import { isValidStellarContractId } from "../utils/stellar.js";
  * Milestone-lifecycle notification types a per-contract email subscriber can
  * opt into (#1044). These are the public, human-readable labels echoed back in
  * confirmation/unsubscribe emails and matched against the indexed events.
+ * `auto_release_available` is emitted when a claim auto-release completes.
  */
 export const NOTIFICATION_EVENT_TYPES = [
   "delivered",
   "approved",
   "disputed",
   "auto_release_available",
+  "auto_release_reminder",
 ] as const;
 
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
