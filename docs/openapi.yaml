@@ -665,6 +665,12 @@ paths:
           description: Return rows after this event row id in the current order.
           schema:
             type: integer
+        - name: event_type
+          in: query
+          required: false
+          description: Filter by event type. Accepts a single value or a comma-separated list (e.g. `fund` or `fund,approve`). Unknown values return 400.
+          schema:
+            type: string
         - name: includeTotal
           in: query
           required: false
@@ -1298,16 +1304,46 @@ paths:
 
   /api/admin/webhook-subscriptions:
     get:
-      summary: List webhook subscriptions, including auto-disabled ones
+      summary: List webhook subscriptions
       description: >
-        Every webhook subscription, split into `active` and `disabled`. A
-        subscription is disabled after WEBHOOK_DISABLE_AFTER consecutive
-        failed deliveries and re-enabled by subscribing again (#701).
+        Returns webhook subscriptions with optional filtering and keyset
+        pagination. `active` and `disabled` are kept as deprecated legacy views
+        derived from the same query result (#701, #1147).
       security:
         - AdminApiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Filter by subscription state.
+          schema:
+            type: string
+            enum: [active, disabled, all]
+            default: all
+        - name: contract_id
+          in: query
+          required: false
+          description: Filter by contract id.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          required: false
+          description: Return subscriptions with an id lower than this (keyset cursor).
+          schema:
+            type: integer
+            minimum: 1
       responses:
         '200':
-          description: Subscriptions grouped by state
+          description: Subscriptions page
           content:
             application/json:
               schema:
@@ -1319,14 +1355,22 @@ paths:
                     type: array
                     items:
                       type: object
+                  nextCursor:
+                    type: integer
+                    nullable: true
+                    description: The last returned subscription id; pass as `before` for the next page.
                   active:
                     type: array
+                    description: Deprecated legacy view derived from the same query result.
                     items:
                       type: object
                   disabled:
                     type: array
+                    description: Deprecated legacy view derived from the same query result.
                     items:
                       type: object
+        '400':
+          description: Invalid query parameter
         '401':
           description: Unauthorized (missing or invalid admin API key)
 
@@ -1661,7 +1705,7 @@ paths:
   /api/admin/audit-log:
     get:
       summary: List admin audit log entries
-      description: Admin-only. Returns recorded administrative actions, newest first.
+      description: Admin-only. Returns recorded administrative actions, newest first. Supports filtering and keyset pagination by id.
       security:
         - AdminApiKeyAuth: []
       parameters:
@@ -1674,8 +1718,42 @@ paths:
             default: 50
         - name: before
           in: query
+          description: Return entries before this cursor. Accepts an entry id (keyset cursor) or a timestamp string.
           schema:
             type: string
+        - name: action
+          in: query
+          description: Filter by admin action name.
+          schema:
+            type: string
+        - name: target
+          in: query
+          description: Filter by target identifier.
+          schema:
+            type: string
+        - name: key_index
+          in: query
+          description: Filter by admin API key index.
+          schema:
+            type: integer
+            minimum: 0
+        - name: status
+          in: query
+          description: Filter by HTTP response status code recorded for the action.
+          schema:
+            type: integer
+        - name: since
+          in: query
+          description: Only entries at or after this timestamp (inclusive, compared to `at`).
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          description: Only entries at or before this timestamp (inclusive, compared to `at`).
+          schema:
+            type: string
+            format: date-time
       responses:
         '200':
           description: Audit log entries
@@ -1696,6 +1774,10 @@ paths:
                   auditLog:
                     type: array
                     description: Deprecated top-level copy of data
+                  nextCursor:
+                    type: integer
+                    nullable: true
+                    description: The last returned entry id; pass as `before` to fetch the next page. Null on the last page.
         '400':
           description: Validation error
         '401':

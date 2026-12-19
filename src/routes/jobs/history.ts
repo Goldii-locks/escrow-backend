@@ -70,7 +70,7 @@ router.get(
   (req: Request, res: Response) => {
     try {
       const contractId = req.params.contractId as string;
-      const { page, limit, order, before, after, includeTotal } = (req as RequestWithValidatedQuery)
+      const { page, limit, order, before, after, includeTotal, event_type } = (req as RequestWithValidatedQuery)
         .validatedQuery as HistoryQuery;
 
       const result = getEventsByContract(contractId, page, limit, {
@@ -78,6 +78,7 @@ router.get(
         before,
         after,
         includeTotal,
+        eventTypes: event_type,
       });
 
       const body: Record<string, unknown> = {

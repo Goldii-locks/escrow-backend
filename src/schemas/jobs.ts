@@ -2,6 +2,7 @@ import { z } from "zod";
 import { StrKey } from "@stellar/stellar-sdk";
 import { isValidStellarContractId, isValidStellarAddress } from "../utils/stellar.js";
 import { decodeWalletJobsCursor } from "../utils/wallet-cursor.js";
+import { isKnownEventType } from "../indexer/event_type_filter.js";
 
 // ---------------------------------------------------------------------------
 // Reusable field schemas
@@ -656,6 +657,33 @@ const eventCursorSchema = z
     { message: "cursor must be a positive event row id" },
   );
 
+const eventTypeFilterSchema = z
+  .string()
+  .optional()
+  .transform((v) =>
+    v === undefined
+      ? undefined
+      : v
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+  )
+  .superRefine((values, ctx) => {
+    if (values === undefined) return;
+    if (values.length === 0) {
+      ctx.addIssue({ code: "custom", message: "event_type must not be empty" });
+      return;
+    }
+    for (const value of values) {
+      if (!isKnownEventType(value)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Unknown event_type: ${value}`,
+        });
+      }
+    }
+  });
+
 /**
  * Query params for GET /:contractId/history. `order`, cursors and opt-in totals
  * implement the newest-first keyset paging introduced in #932.
@@ -664,6 +692,7 @@ export const historyQuerySchema = byWalletQuerySchema.extend({
   order: z.enum(["asc", "desc"]).optional(),
   before: eventCursorSchema,
   after: eventCursorSchema,
+  event_type: eventTypeFilterSchema,
   includeTotal: z
     .union([z.string(), z.boolean()])
     .optional()

@@ -3210,6 +3210,7 @@ export interface EventHistoryOptions {
   before?: number | null;
   after?: number | null;
   includeTotal?: boolean;
+  eventTypes?: string[];
 }
 
 function parseEventCursor(value: number | null | undefined): number | null {
@@ -3232,6 +3233,7 @@ export function getEventsByContract(
   const beforeId = parseEventCursor(options.before);
   const afterId = parseEventCursor(options.after);
   const includeTotal = options.includeTotal !== false;
+  const eventTypes = options.eventTypes?.filter(Boolean) ?? [];
 
   // A cursor is a row id, but ordering is by (ledger_sequence, id), so fetch
   // the cursor row's sort key and compare the tuple. This keeps continuation
@@ -3246,31 +3248,42 @@ export function getEventsByContract(
   const before = cursorBounds(beforeId);
   const after = cursorBounds(afterId);
 
+  const eventTypeClause =
+    eventTypes.length > 0
+      ? `AND event_type IN (${eventTypes.map(() => "?").join(", ")})`
+      : "";
+
   const cursorClauses = [
-    `(@beforeLedger IS NULL OR ledger_sequence < @beforeLedger
-      OR (ledger_sequence = @beforeLedger AND id < @beforeId))`,
-    `(@afterLedger IS NULL OR ledger_sequence > @afterLedger
-      OR (ledger_sequence = @afterLedger AND id > @afterId))`,
+    `(? IS NULL OR ledger_sequence < ?
+      OR (ledger_sequence = ? AND id < ?))`,
+    `(? IS NULL OR ledger_sequence > ?
+      OR (ledger_sequence = ? AND id > ?))`,
+  ];
+
+  const baseParams: unknown[] = [
+    contractId,
+    ...eventTypes,
+    before.ledger,
+    before.ledger,
+    before.ledger,
+    before.id,
+    after.ledger,
+    after.ledger,
+    after.ledger,
+    after.id,
   ];
 
   const rows = db
     .prepare(
       `SELECT * FROM events
-       WHERE contract_id = @contractId
+       WHERE contract_id = ?
+         ${eventTypeClause}
          AND ${cursorClauses[0]}
          AND ${cursorClauses[1]}
        ORDER BY ledger_sequence ${direction}, id ${direction}
-       LIMIT @limit OFFSET @offset`
+       LIMIT ? OFFSET ?`
     )
-    .all({
-      contractId,
-      beforeLedger: before.ledger,
-      beforeId: before.id,
-      afterLedger: after.ledger,
-      afterId: after.id,
-      limit: safeLimit + 1,
-      offset,
-    }) as EventDbRow[];
+    .all(...baseParams, safeLimit + 1, offset) as EventDbRow[];
 
   const hasMore = rows.length > safeLimit;
   const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
@@ -3286,8 +3299,10 @@ export function getEventsByContract(
   let total = 0;
   if (includeTotal) {
     const totalRow = db
-      .prepare("SELECT COUNT(*) as count FROM events WHERE contract_id = ?")
-      .get(contractId) as { count: number };
+      .prepare(
+        `SELECT COUNT(*) as count FROM events WHERE contract_id = ? ${eventTypeClause}`,
+      )
+      .get(contractId, ...eventTypes) as { count: number };
     total = totalRow.count;
   }
 
@@ -3893,6 +3908,54 @@ export function getSubscriptionById(id: number): WebhookSubscription | undefined
 export function getSubscriptions(): WebhookSubscription[] {
   const db = getDb();
   return db.prepare("SELECT * FROM webhook_subscriptions").all() as WebhookSubscription[];
+}
+
+export interface WebhookSubscriptionListOptions {
+  status?: "active" | "disabled" | "all";
+  contractId?: string;
+  limit?: number;
+  beforeId?: number;
+}
+
+export interface PaginatedWebhookSubscriptions {
+  subscriptions: WebhookSubscription[];
+  nextCursor: number | null;
+}
+
+export function listWebhookSubscriptions(
+  options: WebhookSubscriptionListOptions = {},
+): PaginatedWebhookSubscriptions {
+  const db = getDb();
+  const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (options.status === "active") {
+    where.push("disabled_at IS NULL");
+  } else if (options.status === "disabled") {
+    where.push("disabled_at IS NOT NULL");
+  }
+
+  if (options.contractId) {
+    where.push("contract_id = ?");
+    params.push(options.contractId);
+  }
+
+  if (options.beforeId !== undefined) {
+    where.push("id < ?");
+    params.push(options.beforeId);
+  }
+
+  let sql = "SELECT * FROM webhook_subscriptions";
+  if (where.length > 0) sql += ` WHERE ${where.join(" AND ")}`;
+  sql += " ORDER BY id DESC LIMIT ?";
+  params.push(limit + 1);
+
+  const rows = db.prepare(sql).all(...params) as WebhookSubscription[];
+  const hasMore = rows.length > limit;
+  const subscriptions = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? subscriptions[subscriptions.length - 1].id : null;
+  return { subscriptions, nextCursor };
 }
 
 /**
@@ -4833,30 +4896,83 @@ export function recordAdminAuditLog(
     .get(info.lastInsertRowid) as AdminAuditLogRow;
 }
 
-export function getAdminAuditLogs(
-  options: { limit?: number; before?: string | number } = {},
+export interface AdminAuditLogQuery {
+  limit?: number;
+  before?: string | number;
+  action?: string;
+  target?: string;
+  key_index?: number;
+  status?: number;
+  since?: string;
+  until?: string;
+}
+
+export interface PaginatedAdminAuditLogs {
+  entries: AdminAuditLogRow[];
+  nextCursor: number | null;
+}
+
+export function listAdminAuditLogs(
+  options: AdminAuditLogQuery = {},
   database?: Database.Database,
-): AdminAuditLogRow[] {
+): PaginatedAdminAuditLogs {
   const db = database || getDb();
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
-  let sql = "SELECT * FROM admin_audit_log";
+  const where: string[] = [];
   const params: unknown[] = [];
 
   if (options.before !== undefined && options.before !== null && String(options.before).trim() !== "") {
     const raw = String(options.before).trim();
     if (/^\d+$/.test(raw)) {
-      sql += " WHERE id < ?";
+      where.push("id < ?");
       params.push(parseInt(raw, 10));
     } else {
-      sql += " WHERE at < ?";
+      where.push("at < ?");
       params.push(raw);
     }
   }
+  if (options.action) {
+    where.push("action = ?");
+    params.push(options.action);
+  }
+  if (options.target) {
+    where.push("target = ?");
+    params.push(options.target);
+  }
+  if (options.key_index !== undefined && Number.isInteger(options.key_index)) {
+    where.push("key_index = ?");
+    params.push(options.key_index);
+  }
+  if (options.status !== undefined && Number.isInteger(options.status)) {
+    where.push("status = ?");
+    params.push(options.status);
+  }
+  if (options.since) {
+    where.push("at >= ?");
+    params.push(options.since);
+  }
+  if (options.until) {
+    where.push("at <= ?");
+    params.push(options.until);
+  }
 
+  let sql = "SELECT * FROM admin_audit_log";
+  if (where.length > 0) sql += ` WHERE ${where.join(" AND ")}`;
   sql += " ORDER BY id DESC LIMIT ?";
-  params.push(limit);
+  params.push(limit + 1);
 
-  return db.prepare(sql).all(...params) as AdminAuditLogRow[];
+  const rows = db.prepare(sql).all(...params) as AdminAuditLogRow[];
+  const hasMore = rows.length > limit;
+  const entries = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? entries[entries.length - 1].id : null;
+  return { entries, nextCursor };
+}
+
+export function getAdminAuditLogs(
+  options: { limit?: number; before?: string | number } = {},
+  database?: Database.Database,
+): AdminAuditLogRow[] {
+  return listAdminAuditLogs(options, database).entries;
 }
 
 /**
