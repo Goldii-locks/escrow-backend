@@ -2047,6 +2047,7 @@ paths:
                       - approved
                       - disputed
                       - auto_release_available
+                      - auto_release_reminder
       responses:
         '200':
           description: Confirmation email sent

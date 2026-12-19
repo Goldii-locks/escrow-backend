@@ -43,7 +43,7 @@ import {
   adjustIndexerRunnerPollInterval,
 } from "./indexer_runner.js";
 import { deliverWebhooks, pruneWebhookDeliveries } from "./webhook-delivery.js";
-import { enqueueEmailNotifications } from "./email-delivery.js";
+import { enqueueEmailNotifications, sendDueAutoReleaseReminders } from "./email-delivery.js";
 import { buildGetEventsRequest } from "./event_type_filter.js";
 import { invalidateJobStateForEvents } from "./job-state-cache.js";
 import { invalidateContractCaches } from "../routes/jobs/caches.js";
@@ -1639,6 +1639,13 @@ export function runMaintenanceCycle(): void {
       error: err instanceof Error ? err.message : String(err),
     });
   }
+
+  // Auto-release reminder emails (#1161). Fire-and-forget; never blocks maintenance.
+  void sendDueAutoReleaseReminders().catch((err) => {
+    logger.error("SQLite maintenance: auto-release reminders failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
 
   // Retention pruning – only when EVENT_RETENTION_DAYS is explicitly configured.
   const retentionRaw = process.env.EVENT_RETENTION_DAYS;

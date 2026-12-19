@@ -12,6 +12,7 @@ export const NOTIFICATION_EVENT_TYPES = [
   "approved",
   "disputed",
   "auto_release_available",
+  "auto_release_reminder",
 ] as const;
 
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];

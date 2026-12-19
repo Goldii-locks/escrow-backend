@@ -58,6 +58,12 @@ const COPY: Record<NotificationEventType, NotificationCopy> = {
     body: (ctx) =>
       `${MILESTONE_LABEL(ctx.milestoneIndex)} on contract ${ctx.contractId} was automatically released after the review window elapsed.`,
   },
+  auto_release_reminder: {
+    headline: "Auto-release reminder",
+    subject: (ctx) => `Auto-release reminder for ${MILESTONE_LABEL(ctx.milestoneIndex).toLowerCase()}`,
+    body: (ctx) =>
+      `${MILESTONE_LABEL(ctx.milestoneIndex)} on contract ${ctx.contractId} has reached its auto-release window and can now be claimed if no dispute is raised.`,
+  },
 };
 
 /** Escape the small set of characters that matter inside HTML text nodes. */
