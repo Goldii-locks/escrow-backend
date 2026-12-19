@@ -17,10 +17,10 @@ import {
 // ---------------------------------------------------------------------------
 // Per-contract email delivery pipeline (#1044)
 // ---------------------------------------------------------------------------
-// Hooks into the indexed-event feed the same way webhooks do, but runs on its
-// own queue so a slow SMTP server never blocks indexing or webhook delivery.
-// Only *confirmed* subscriptions receive mail, and only for events whose
-// contract discriminator maps to a subscribed notification type.
+// Hooks into the indexed-event feed the same way webhooks do, but delivery is
+// persisted in email_deliveries so a slow SMTP server, a dropped in-memory
+// queue, or a restart does not lose notifications. The unique
+// (subscription_id, event_id) key is the dedup source of truth (#1143).
 
 /**
  * Contract event discriminator -> public notification label. `claim` is the
@@ -79,22 +79,17 @@ function extractMilestoneIndex(dataJson: string): number | undefined {
 
 interface EmailJob {
   subscriptionId: number;
-  email: string;
-  unsubscribeToken: string;
+  eventId: number;
   contractId: string;
-  eventId: string;
   type: NotificationEventType;
   milestoneIndex?: number;
 }
 
-/** Cap on the in-flight queue; excess jobs are dropped and counted. */
-let queue: EmailJob[] = [];
 let dropped = 0;
 let processing: Promise<void> = Promise.resolve();
 
 /** Reset the queue/dedup state (used by tests). */
 export function resetEmailDeliveryQueueForTests(): void {
-  queue = [];
   dropped = 0;
   processing = Promise.resolve();
   try {
@@ -114,17 +109,25 @@ export function getDroppedEmailJobs(): number {
   return dropped;
 }
 
+const MAX_ATTEMPTS = 5;
+const BASE_BACKOFF_MS = 30_000;
+const MAX_BACKOFF_MS = 30 * 60_000;
+
+function backoffMs(attempts: number): number {
+  return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.max(1, attempts));
+}
+
 function enqueueJob(job: EmailJob): void {
   const db = getDb();
   const result = db
     .prepare(
       `INSERT OR IGNORE INTO email_deliveries
-        (subscription_id, event_id, contract_id, notification_type, milestone_index, status, attempts)
-       VALUES (?, ?, ?, ?, ?, 'pending', 0)`,
+        (subscription_id, event_id, contract_id, notification_type, milestone_index, status, attempts, next_attempt_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', 0, NULL)`,
     )
     .run(
       job.subscriptionId,
-      Number(job.eventId),
+      job.eventId,
       job.contractId,
       job.type,
       job.milestoneIndex ?? null,
@@ -132,35 +135,105 @@ function enqueueJob(job: EmailJob): void {
   // Persistent unique key (subscription_id, event_id) is the dedup source of truth (#1143).
   if (result.changes === 0) return;
 
-  if (queue.length >= config.emailDeliveryQueueMax) {
+  const pendingCount = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as n FROM email_deliveries WHERE status IN ('pending','failed')`,
+      )
+      .get() as { n: number }
+  ).n;
+  if (pendingCount > config.emailDeliveryQueueMax) {
+    // Keep the row for dedup/retry (#1142/#1143); count the over-cap enqueue.
     dropped += 1;
     if (dropped === 1 || dropped % 100 === 0) {
-      logger.warn("Email delivery queue full – dropping notification", {
+      logger.warn("Email delivery queue over capacity – deferring notification", {
         dropped,
-        queueLength: queue.length,
+        pendingCount,
       });
     }
-    return;
   }
-  queue.push(job);
 }
 
-async function processQueue(): Promise<void> {
-  while (queue.length > 0) {
-    const job = queue.shift();
-    if (!job) continue;
+type PendingEmailRow = {
+  id: number;
+  subscription_id: number;
+  contract_id: string;
+  notification_type: NotificationEventType;
+  milestone_index: number | null;
+  attempts: number;
+  email: string;
+  unsubscribe_token: string;
+  confirmed: number;
+};
+
+async function processPendingEmailDeliveries(): Promise<void> {
+  const db = getDb();
+  const now = Date.now();
+  const rows = db
+    .prepare(
+      `SELECT d.id, d.subscription_id, d.contract_id, d.notification_type, d.milestone_index, d.attempts,
+              s.email, s.unsubscribe_token, s.confirmed
+         FROM email_deliveries d
+         JOIN email_subscriptions s ON s.id = d.subscription_id
+        WHERE d.status IN ('pending', 'failed')
+          AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+        ORDER BY d.id ASC
+        LIMIT ?`,
+    )
+    .all(now, config.emailDeliveryQueueMax) as PendingEmailRow[];
+
+  for (const row of rows) {
+    if (!row.confirmed) {
+      db.prepare(
+        `UPDATE email_deliveries SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      ).run(row.id);
+      continue;
+    }
+
     try {
-      const { subject, text, html } = renderNotificationEmail(job.type, {
-        contractId: job.contractId,
-        milestoneIndex: job.milestoneIndex,
-        unsubscribeUrl: buildUnsubscribeUrl(job.unsubscribeToken),
+      const { subject, text, html } = renderNotificationEmail(row.notification_type, {
+        contractId: row.contract_id,
+        milestoneIndex: row.milestone_index ?? undefined,
+        unsubscribeUrl: buildUnsubscribeUrl(row.unsubscribe_token),
       });
-      await sendMail({ to: job.email, subject, text, html });
+      const ok = await sendMail({ to: row.email, subject, text, html });
+      if (ok) {
+        db.prepare(
+          `UPDATE email_deliveries
+              SET status = 'sent', attempts = attempts + 1, last_error = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?`,
+        ).run(row.id);
+      } else {
+        const attempts = row.attempts + 1;
+        const status = attempts >= MAX_ATTEMPTS ? "dead" : "failed";
+        db.prepare(
+          `UPDATE email_deliveries
+              SET status = ?, attempts = ?, last_error = ?, next_attempt_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?`,
+        ).run(
+          status,
+          attempts,
+          "send failed",
+          status === "dead" ? null : now + backoffMs(attempts),
+          row.id,
+        );
+      }
     } catch (err) {
-      // sendMail already swallows transport errors; this guards template /
-      // rendering failures so one bad job cannot stop the queue.
+      const attempts = row.attempts + 1;
+      const status = attempts >= MAX_ATTEMPTS ? "dead" : "failed";
+      db.prepare(
+        `UPDATE email_deliveries
+            SET status = ?, attempts = ?, last_error = ?, next_attempt_at = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?`,
+      ).run(
+        status,
+        attempts,
+        formatError(err),
+        status === "dead" ? null : now + backoffMs(attempts),
+        row.id,
+      );
       logger.warn("Email notification delivery failed", {
-        subscriptionId: job.subscriptionId,
+        subscriptionId: row.subscription_id,
         error: formatError(err),
       });
     }
@@ -181,7 +254,6 @@ export async function enqueueEmailNotifications(
   if (!isEmailNotificationsEnabled()) return;
 
   const subscriptions = getConfirmedEmailSubscriptions();
-  if (subscriptions.length === 0) return;
 
   const contractFilter = contractIds ? new Set(contractIds) : null;
   const byContract = new Map<string, EmailSubscription[]>();
@@ -191,45 +263,41 @@ export async function enqueueEmailNotifications(
     list.push(sub);
     byContract.set(sub.contract_id, list);
   }
-  if (byContract.size === 0) return;
 
-  const db = getDb();
-  const scopedContractIds = [...byContract.keys()];
-  const placeholders = scopedContractIds.map(() => "?").join(", ");
-  const events = db
-    .prepare(
-      `SELECT * FROM events
-       WHERE ledger_sequence >= ? AND ledger_sequence <= ?
-         AND contract_id IN (${placeholders})
-       ORDER BY ledger_sequence ASC, id ASC`,
-    )
-    .all(startLedger, endLedger, ...scopedContractIds) as EventDbRow[];
+  if (byContract.size > 0) {
+    const db = getDb();
+    const scopedContractIds = [...byContract.keys()];
+    const placeholders = scopedContractIds.map(() => "?").join(", ");
+    const events = db
+      .prepare(
+        `SELECT * FROM events
+         WHERE ledger_sequence >= ? AND ledger_sequence <= ?
+           AND contract_id IN (${placeholders})
+         ORDER BY ledger_sequence ASC, id ASC`,
+      )
+      .all(startLedger, endLedger, ...scopedContractIds) as EventDbRow[];
 
-  let enqueued = 0;
-  for (const event of events) {
-    const type = notificationTypeForEvent(event.event_type);
-    if (!type) continue;
-    const milestoneIndex = extractMilestoneIndex(event.data_json);
-    for (const sub of byContract.get(event.contract_id) ?? []) {
-      if (!subscriptionWants(sub, type)) continue;
-      enqueueJob({
-        subscriptionId: sub.id,
-        email: sub.email,
-        unsubscribeToken: sub.unsubscribe_token,
-        contractId: sub.contract_id,
-        eventId: String(event.id),
-        type,
-        milestoneIndex,
-      });
-      enqueued += 1;
+    for (const event of events) {
+      const type = notificationTypeForEvent(event.event_type);
+      if (!type) continue;
+      const milestoneIndex = extractMilestoneIndex(event.data_json);
+      for (const sub of byContract.get(event.contract_id) ?? []) {
+        if (!subscriptionWants(sub, type)) continue;
+        enqueueJob({
+          subscriptionId: sub.id,
+          eventId: event.id,
+          contractId: sub.contract_id,
+          type,
+          milestoneIndex,
+        });
+      }
     }
   }
 
-  if (enqueued > 0) {
-    processing = processing.then(
-      () => processQueue(),
-      () => processQueue(),
-    );
-  }
+  // Process pending/failed-due deliveries (also acts as retry sweep) (#1142).
+  processing = processing.then(
+    () => processPendingEmailDeliveries(),
+    () => processPendingEmailDeliveries(),
+  );
   return processing;
 }
