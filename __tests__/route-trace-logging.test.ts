@@ -1,6 +1,7 @@
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
+import Database from "better-sqlite3";
 import { autoAuth } from "./helpers/api-key-helper.js";
 
 const VALID_CONTRACT = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
@@ -41,6 +42,20 @@ const {
   resetPartialReleaseRateLimitBuckets,
   resetCreateJobDraftRateLimitBuckets,
 } = await import("../src/middleware/job-contract-rate-limit.js");
+
+const { setDb, runMigrations } = await import("../src/indexer/db.js");
+
+// The draft is persisted: give the route a migrated in-memory database rather
+// than relying on a data/escrow.db left behind by other test files.
+let db: Database.Database;
+beforeAll(() => {
+  db = new Database(":memory:");
+  setDb(db);
+  runMigrations();
+});
+afterAll(() => {
+  db.close();
+});
 
 function buildApp() {
   const app = express();
