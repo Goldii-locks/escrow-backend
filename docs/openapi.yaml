@@ -1218,16 +1218,46 @@ paths:
 
   /api/admin/webhook-subscriptions:
     get:
-      summary: List webhook subscriptions, including auto-disabled ones
+      summary: List webhook subscriptions
       description: >
-        Every webhook subscription, split into `active` and `disabled`. A
-        subscription is disabled after WEBHOOK_DISABLE_AFTER consecutive
-        failed deliveries and re-enabled by subscribing again (#701).
+        Returns webhook subscriptions with optional filtering and keyset
+        pagination. `active` and `disabled` are kept as deprecated legacy views
+        derived from the same query result (#701, #1147).
       security:
         - AdminApiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Filter by subscription state.
+          schema:
+            type: string
+            enum: [active, disabled, all]
+            default: all
+        - name: contract_id
+          in: query
+          required: false
+          description: Filter by contract id.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: before
+          in: query
+          required: false
+          description: Return subscriptions with an id lower than this (keyset cursor).
+          schema:
+            type: integer
+            minimum: 1
       responses:
         '200':
-          description: Subscriptions grouped by state
+          description: Subscriptions page
           content:
             application/json:
               schema:
@@ -1239,14 +1269,22 @@ paths:
                     type: array
                     items:
                       type: object
+                  nextCursor:
+                    type: integer
+                    nullable: true
+                    description: The last returned subscription id; pass as `before` for the next page.
                   active:
                     type: array
+                    description: Deprecated legacy view derived from the same query result.
                     items:
                       type: object
                   disabled:
                     type: array
+                    description: Deprecated legacy view derived from the same query result.
                     items:
                       type: object
+        '400':
+          description: Invalid query parameter
         '401':
           description: Unauthorized (missing or invalid admin API key)
 

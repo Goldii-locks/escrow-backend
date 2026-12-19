@@ -3886,6 +3886,54 @@ export function getSubscriptions(): WebhookSubscription[] {
   return db.prepare("SELECT * FROM webhook_subscriptions").all() as WebhookSubscription[];
 }
 
+export interface WebhookSubscriptionListOptions {
+  status?: "active" | "disabled" | "all";
+  contractId?: string;
+  limit?: number;
+  beforeId?: number;
+}
+
+export interface PaginatedWebhookSubscriptions {
+  subscriptions: WebhookSubscription[];
+  nextCursor: number | null;
+}
+
+export function listWebhookSubscriptions(
+  options: WebhookSubscriptionListOptions = {},
+): PaginatedWebhookSubscriptions {
+  const db = getDb();
+  const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (options.status === "active") {
+    where.push("disabled_at IS NULL");
+  } else if (options.status === "disabled") {
+    where.push("disabled_at IS NOT NULL");
+  }
+
+  if (options.contractId) {
+    where.push("contract_id = ?");
+    params.push(options.contractId);
+  }
+
+  if (options.beforeId !== undefined) {
+    where.push("id < ?");
+    params.push(options.beforeId);
+  }
+
+  let sql = "SELECT * FROM webhook_subscriptions";
+  if (where.length > 0) sql += ` WHERE ${where.join(" AND ")}`;
+  sql += " ORDER BY id DESC LIMIT ?";
+  params.push(limit + 1);
+
+  const rows = db.prepare(sql).all(...params) as WebhookSubscription[];
+  const hasMore = rows.length > limit;
+  const subscriptions = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? subscriptions[subscriptions.length - 1].id : null;
+  return { subscriptions, nextCursor };
+}
+
 /**
  * Subscriptions that are still enabled. Auto-disabled subscriptions (#701)
  * are skipped by the delivery loop, but they stay visible to admins through

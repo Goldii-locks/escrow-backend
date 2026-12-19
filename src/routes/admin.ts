@@ -4,11 +4,9 @@ import { requireAdmin } from "../middleware/adminAuth.js";
 import { auditAction } from "../middleware/audit.js";
 import {
   getIndexerStatusData,
-  getSubscriptions,
   getSubscriptionById,
   rotateSigningSecret,
-  getActiveSubscriptions,
-  getDisabledSubscriptions,
+  listWebhookSubscriptions,
   getAdminJobs,
   getAdminOverview,
 } from "../indexer/db.js";
@@ -273,18 +271,40 @@ router.get("/indexer-status", async (_req, res) => {
   });
 });
 
-// GET /api/admin/webhook-subscriptions - every webhook subscription,
-// including the ones that were auto-disabled after repeated delivery
-// failures (#701). Webhook URLs are redacted (host + fingerprint) so secrets
-// embedded in the path or query are never returned.
-router.get("/webhook-subscriptions", (_req, res) => {
-  const redact = <T extends { webhook_url: string }>(rows: T[]): (Omit<T, "webhook_url"> & { webhook_url: string })[] =>
+// GET /api/admin/webhook-subscriptions - webhook subscriptions, with optional
+// filtering and keyset pagination (#1147). Webhook URLs are redacted (host +
+// fingerprint) so secrets embedded in the path or query are never returned.
+router.get("/webhook-subscriptions", (req, res) => {
+  const rawStatus = typeof req.query.status === "string" ? req.query.status : "all";
+  if (!["active", "disabled", "all"].includes(rawStatus)) {
+    return sendError(res, 400, "status must be one of active, disabled, all");
+  }
+  const status = rawStatus as "active" | "disabled" | "all";
+  const contractId =
+    typeof req.query.contract_id === "string" && req.query.contract_id.trim()
+      ? req.query.contract_id.trim()
+      : undefined;
+  const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    return sendError(res, 400, "limit must be an integer between 1 and 200");
+  }
+  const before = req.query.before === undefined ? undefined : Number(req.query.before);
+  if (before !== undefined && (!Number.isInteger(before) || before < 1)) {
+    return sendError(res, 400, "before must be a positive integer");
+  }
+
+  const redact = <T extends { webhook_url: string }>(
+    rows: T[],
+  ): (Omit<T, "webhook_url"> & { webhook_url: string })[] =>
     rows.map((row) => ({ ...row, webhook_url: redactWebhookUrl(row.webhook_url) }));
-  const data = {
-    subscriptions: redact(getSubscriptions()),
-    active: redact(getActiveSubscriptions()),
-    disabled: redact(getDisabledSubscriptions()),
-  };
+
+  const result = listWebhookSubscriptions({ status, contractId, limit, beforeId: before });
+  const subscriptions = redact(result.subscriptions);
+  // Keep active/disabled only behind the existing legacy mechanism until it is
+  // removed, derived from the same single query result (#1147).
+  const active = subscriptions.filter((row) => row.disabled_at == null);
+  const disabled = subscriptions.filter((row) => row.disabled_at != null);
+  const data = { subscriptions, nextCursor: result.nextCursor, active, disabled };
   // Deprecated: the same keys are kept at the top level alongside `data` (#874).
   sendSuccess(res, data, { legacy: data });
 });
