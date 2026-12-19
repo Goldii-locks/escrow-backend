@@ -1,8 +1,11 @@
 import { createHmac } from "crypto";
+import fs from "fs";
+import path from "path";
 import {
   DEFAULT_SIGNATURE_TOLERANCE_SECONDS,
   SIGNATURE_ERROR_CODES,
   WEBHOOK_SIGNATURE_HEADER,
+  WEBHOOK_SIGNATURE_SCHEME,
   WEBHOOK_TIMESTAMP_HEADER,
   WebhookSignatureError,
   assertValidSigningSecret,
@@ -115,5 +118,25 @@ describe("webhook_signature_verifier secret signature creator (#204)", () => {
         code: SIGNATURE_ERROR_CODES.WEAK_SECRET,
       });
     });
+  });
+});
+
+describe("docs/webhooks.md signature scheme stays in sync (#1141)", () => {
+  it("documents the same header names, units, and tolerance as the verifier", () => {
+    const doc = fs.readFileSync(path.join(__dirname, "../docs/webhooks.md"), "utf8");
+
+    // Header names and format must match the module's exported constants.
+    expect(doc).toContain(`\`${WEBHOOK_TIMESTAMP_HEADER}: <unix seconds>\``);
+    expect(doc).toContain(
+      `\`${WEBHOOK_SIGNATURE_HEADER}: ${WEBHOOK_SIGNATURE_SCHEME}=<hex>\``,
+    );
+
+    // The documented tolerance must match the exported constant (seconds).
+    expect(doc).toContain("within 5 minutes of now");
+    const toleranceMatch = doc.match(
+      /Math\.abs\(Date\.now\(\) \/ 1000 - Number\(ts\)\) > (\d+)\)/,
+    );
+    expect(toleranceMatch).not.toBeNull();
+    expect(Number(toleranceMatch![1])).toBe(DEFAULT_SIGNATURE_TOLERANCE_SECONDS);
   });
 });
