@@ -1581,7 +1581,7 @@ paths:
   /api/admin/audit-log:
     get:
       summary: List admin audit log entries
-      description: Admin-only. Returns recorded administrative actions, newest first.
+      description: Admin-only. Returns recorded administrative actions, newest first. Supports filtering and keyset pagination by id.
       security:
         - AdminApiKeyAuth: []
       parameters:
@@ -1594,8 +1594,42 @@ paths:
             default: 50
         - name: before
           in: query
+          description: Return entries before this cursor. Accepts an entry id (keyset cursor) or a timestamp string.
           schema:
             type: string
+        - name: action
+          in: query
+          description: Filter by admin action name.
+          schema:
+            type: string
+        - name: target
+          in: query
+          description: Filter by target identifier.
+          schema:
+            type: string
+        - name: key_index
+          in: query
+          description: Filter by admin API key index.
+          schema:
+            type: integer
+            minimum: 0
+        - name: status
+          in: query
+          description: Filter by HTTP response status code recorded for the action.
+          schema:
+            type: integer
+        - name: since
+          in: query
+          description: Only entries at or after this timestamp (inclusive, compared to `at`).
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          description: Only entries at or before this timestamp (inclusive, compared to `at`).
+          schema:
+            type: string
+            format: date-time
       responses:
         '200':
           description: Audit log entries
@@ -1616,6 +1650,10 @@ paths:
                   auditLog:
                     type: array
                     description: Deprecated top-level copy of data
+                  nextCursor:
+                    type: integer
+                    nullable: true
+                    description: The last returned entry id; pass as `before` to fetch the next page. Null on the last page.
         '400':
           description: Validation error
         '401':

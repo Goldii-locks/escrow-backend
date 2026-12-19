@@ -39,6 +39,7 @@ import {
   registerContract,
   deregisterContract,
   getAdminAuditLogs,
+  listAdminAuditLogs,
 } from "../indexer/db.js";
 import { sendError, sendSuccess } from "../utils/api-response.js";
 import logger from "../utils/logger.js";
@@ -170,6 +171,12 @@ const adminJobsQuerySchema = z.object({
 const adminAuditLogQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   before: z.string().trim().min(1).max(256).optional(),
+  action: z.string().trim().min(1).max(128).optional(),
+  target: z.string().trim().min(1).max(256).optional(),
+  key_index: z.coerce.number().int().min(0).optional(),
+  status: z.coerce.number().int().min(100).max(599).optional(),
+  since: z.string().trim().min(1).max(64).optional(),
+  until: z.string().trim().min(1).max(64).optional(),
 });
 
 router.get("/contracts", (_req, res) => {
@@ -452,11 +459,18 @@ router.post("/undecodable-events/retry", async (req, res) => {
 });
 
 router.get("/audit-log", validate(adminAuditLogQuerySchema, "query"), (req, res) => {
-  const { limit, before } = (req as RequestWithValidatedQuery)
+  const query = (req as RequestWithValidatedQuery)
     .validatedQuery as z.infer<typeof adminAuditLogQuerySchema>;
   try {
-    const entries = getAdminAuditLogs({ limit, before });
-    sendSuccess(res, entries, { legacy: { entries, auditLog: entries, logs: entries } });
+    const result = listAdminAuditLogs(query);
+    sendSuccess(res, result.entries, {
+      legacy: {
+        entries: result.entries,
+        auditLog: result.entries,
+        logs: result.entries,
+        nextCursor: result.nextCursor,
+      },
+    });
   } catch (err) {
     logger.error("Failed to list admin audit log", { error: formatError(err) });
     sendError(res, 500, "Internal server error");
