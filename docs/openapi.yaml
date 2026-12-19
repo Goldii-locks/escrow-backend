@@ -169,6 +169,9 @@ components:
           type: string
           nullable: true
           description: Deliverable hash as lowercase hex; null when unset (all zeroes).
+        extensionSeconds:
+          type: integer
+          description: Seconds the client extended this milestone's auto-release deadline (0 when none).
 
     JobState:
       type: object

@@ -275,7 +275,7 @@ router.get(
       // simulation; the poller invalidates the entry when it indexes a new
       // event for this contract (#679).
       const { value: job, source } = await getCachedJobState<ParsedJob>(contractId, async () => {
-        const tx = buildSimulationTx(contractId, "get_job");
+        const tx = buildSimulationTx(contractId, "get_escrow_state");
         const result = await server.simulateTransaction(tx);
 
         if ("error" in result) {

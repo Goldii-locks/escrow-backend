@@ -181,6 +181,7 @@ const decodedJobSchema = z.object({
       funded: z.boolean().nullish(),
       spec_hash: z.unknown().optional(),
       deliverable: z.unknown().optional(),
+      extension_seconds: decodedIntegerSchema.nullish(),
     }),
   ),
 });
@@ -188,17 +189,26 @@ const decodedJobSchema = z.object({
 export const parseJobFromResult = (result: { result?: { retval?: unknown } }, contractId: string) => {
   if (!("result" in result) || !result.result?.retval) return null;
 
-  // retval is an xdr.ScVal (an scvMap for the contract's Job struct); decode
-  // it rather than calling accessors that ScVal does not have (#597).
-  const parsed = decodedJobSchema.safeParse(
-    scValToNative(result.result.retval as Parameters<typeof scValToNative>[0]),
-  );
+  // retval is an xdr.ScVal. get_escrow_state returns EscrowState { job,
+  // milestone_timing, ... } (#1158); accept the legacy get_job Job shape too.
+  const native = scValToNative(result.result.retval as Parameters<typeof scValToNative>[0]);
+  const stateObj =
+    native && typeof native === "object" && "job" in (native as Record<string, unknown>)
+      ? (native as Record<string, unknown>)
+      : null;
+  const jobNative = stateObj ? stateObj.job : native;
+  const timing =
+    stateObj && Array.isArray(stateObj.milestone_timing)
+      ? (stateObj.milestone_timing as unknown[])
+      : null;
+
+  const parsed = decodedJobSchema.safeParse(jobNative);
   if (!parsed.success) {
-    logger.warn("get_job returned an unexpected shape", {
+    logger.warn("job state returned an unexpected shape", {
       contractId,
       issuePaths: parsed.error.issues.map((issue) => issue.path.join(".") || "_root"),
     });
-    throw new Error("unexpected get_job retval shape");
+    throw new Error("unexpected job state retval shape");
   }
   const job = parsed.data;
 
@@ -209,16 +219,25 @@ export const parseJobFromResult = (result: { result?: { retval?: unknown } }, co
     arbiter: job.arbiter,
     token: job.token,
     funded: job.funded ?? null,
-    milestones: job.milestones.map((m, i): ParsedMilestone => ({
-      index: i,
-      amount: String(m.amount),
-      releasedAmount: m.released_amount == null ? null : String(m.released_amount),
-      status: m.status,
-      deliveredAt: m.delivered_at == null ? null : Number(m.delivered_at),
-      funded: m.funded ?? null,
-      specHash: hashToHex(m.spec_hash),
-      deliverable: hashToHex(m.deliverable),
-    })),
+    milestones: job.milestones.map((m, i): ParsedMilestone => {
+      const t = timing?.[i] as unknown;
+      const tObj = t && typeof t === "object" ? (t as Record<string, unknown>) : null;
+      const ext =
+        (tObj?.extension_seconds ?? tObj?.extensionSeconds) ??
+        (typeof t === "bigint" || typeof t === "number" ? t : undefined) ??
+        m.extension_seconds;
+      return {
+        index: i,
+        amount: String(m.amount),
+        releasedAmount: m.released_amount == null ? null : String(m.released_amount),
+        status: m.status,
+        deliveredAt: m.delivered_at == null ? null : Number(m.delivered_at),
+        funded: m.funded ?? null,
+        specHash: hashToHex(m.spec_hash),
+        deliverable: hashToHex(m.deliverable),
+        extensionSeconds: ext == null ? 0 : Number(ext),
+      };
+    }),
     autoReleaseSeconds:
       job.auto_release_seconds == null ? null : Number(job.auto_release_seconds),
   };
@@ -239,6 +258,8 @@ export interface ParsedMilestone {
   /** Lowercase hex, or null when unset / all zeroes. */
   specHash: string | null;
   deliverable: string | null;
+  /** Seconds the client extended this milestone's auto-release deadline (0 when none). */
+  extensionSeconds: number;
 }
 
 /** Shape cached by the job-state cache and returned by get-job (#863). */
