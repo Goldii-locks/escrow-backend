@@ -4,6 +4,7 @@ import request from "supertest";
 import express from "express";
 import { autoAuth } from "./helpers/api-key-helper.js";
 import { testAddress, tokenVecScVal } from "./helpers/scval-fixtures.js";
+import { truncateForLog } from "../src/utils/log-redaction.js";
 import { resetJobWhitelistRateLimitBuckets } from "../src/middleware/job-contract-rate-limit.js";
 
 const TOKEN1 = testAddress(11);
@@ -726,7 +727,7 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
       await request(buildApp()).get(`/api/jobs/${VALID_CONTRACT}/whitelist`);
 
       expect(mockLoggerInfo).toHaveBeenCalledWith("Fetching whitelisted tokens", {
-        contractId: VALID_CONTRACT,
+        contractId: truncateForLog(VALID_CONTRACT),
       });
     });
 
@@ -736,10 +737,10 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
         .expect(400);
 
       expect(mockLoggerInfo).toHaveBeenCalledWith("Fetching whitelisted tokens", {
-        contractId: "not-a-valid-contract",
+        contractId: truncateForLog("not-a-valid-contract"),
       });
       expect(mockLoggerWarn).toHaveBeenCalledWith("Invalid contractId provided", {
-        contractId: "not-a-valid-contract",
+        contractId: truncateForLog("not-a-valid-contract"),
       });
     });
 
@@ -864,7 +865,7 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
 
       const [, meta] = entryCall!;
       expect(() => JSON.stringify(meta)).not.toThrow();
-      expect(JSON.stringify(meta)).toContain(VALID_CONTRACT);
+      expect(JSON.stringify(meta)).toContain(truncateForLog(VALID_CONTRACT));
     });
   });
 

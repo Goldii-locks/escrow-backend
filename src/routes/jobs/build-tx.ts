@@ -28,6 +28,7 @@ import {
   unsignedTxValidUntil,
   setCachedBuildTx,
   isFreshBuildTx,
+  getContractCacheGeneration,
   type BuildTxPayload,
 } from "./caches.js";
 import { cachedSingleFlight } from "./dedupe.js";
@@ -109,6 +110,7 @@ router.post(
           });
         },
         produce: async () => {
+          const generationAtStart = getContractCacheGeneration(contractId as string);
           const inclusionFee = await getInclusionFee(server);
           logger.debug("Building Stellar transaction for build-tx", {
             traceId,
@@ -181,14 +183,24 @@ router.post(
             validUntil: unsignedTxValidUntil(tx),
             fee: { total: totalFee, inclusion: String(inclusionFee), resource: resourceFee },
           };
-          logger.debug("Storing build-tx payload in cache", {
-            traceId,
-            ...pathVars,
-            cacheKey,
-            xdrLength: xdr.length,
-            ttlSeconds: BUILD_TX_CACHE_TTL,
-          });
-          setCachedBuildTx(buildTxCache, cacheKey, payload, BUILD_TX_CACHE_TTL);
+          // An indexed event invalidated this contract while the XDR was being
+          // built: the payload may be stale, so serve it but do not cache it.
+          if (getContractCacheGeneration(contractId as string) === generationAtStart) {
+            logger.debug("Storing build-tx payload in cache", {
+              traceId,
+              ...pathVars,
+              cacheKey,
+              xdrLength: xdr.length,
+              ttlSeconds: BUILD_TX_CACHE_TTL,
+            });
+            setCachedBuildTx(buildTxCache, cacheKey, payload, BUILD_TX_CACHE_TTL);
+          } else {
+            logger.debug("Skipping stale build-tx cache write after contract invalidation", {
+              traceId,
+              ...pathVars,
+              cacheKey,
+            });
+          }
           return payload;
         },
       });

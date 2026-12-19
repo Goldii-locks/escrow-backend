@@ -22,10 +22,9 @@ export function setErrorContext(res: Response, context: Record<string, unknown>)
 }
 
 /**
- * Global error handler (#603). Client errors raised by body-parser (malformed
- * JSON, oversized payloads) keep their 4xx status with a fixed message and are
- * logged at warn; anything else is a 500 with no detail, to avoid leaking
- * stack traces.
+ * Global error handler (#603). Client errors (any 4xx with a numeric status,
+ * including body-parser and malformed-URI router errors) keep their status with
+ * a fixed message and are logged at warn; anything else is a 500 with no detail.
  */
 export function globalErrorHandler(
   err: unknown,
@@ -34,18 +33,13 @@ export function globalErrorHandler(
   _next: NextFunction,
 ): void {
   const e = (err ?? {}) as { status?: unknown; statusCode?: unknown; type?: unknown };
-  const status = typeof e.status === "number" ? e.status : e.statusCode;
+  const statusValue = typeof e.status === "number" ? e.status : e.statusCode;
 
-  if (
-    typeof status === "number" &&
-    status >= 400 &&
-    status <= 499 &&
-    typeof e.type === "string" &&
-    e.type.startsWith("entity.")
-  ) {
-    const error = BODY_PARSER_MESSAGES[e.type] ?? "Invalid request body";
-    logger.warn("Rejected request body", { type: e.type, status, path: req.path });
-    res.status(status).json({ success: false, error });
+  if (typeof statusValue === "number" && statusValue >= 400 && statusValue <= 499) {
+    const type = typeof e.type === "string" ? e.type : undefined;
+    const error = type ? (BODY_PARSER_MESSAGES[type] ?? "Invalid request") : "Invalid request";
+    logger.warn("Rejected client request", { ...(type ? { type } : {}), status: statusValue, path: maskAccounts(req.path ?? "") });
+    res.status(statusValue).json({ success: false, error });
     return;
   }
 

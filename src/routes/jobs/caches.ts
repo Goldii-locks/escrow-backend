@@ -201,6 +201,13 @@ export function resetFeePreviewCache(): void {
   inFlightFeePreviewRequests.clear();
 }
 
+const contractCacheGenerations = new Map<string, number>();
+
+export function getContractCacheGeneration(contractId: string): number {
+  return contractCacheGenerations.get(contractId) ?? 0;
+}
+
+
 /**
  * Drop every cached value that an indexed event may have changed for one
  * contract (#934, #1095). The per-contract caches are keyed by
@@ -209,6 +216,8 @@ export function resetFeePreviewCache(): void {
  * never a `cache.keys()` scan of every entry.
  */
 export function invalidateContractCaches(contractId: string): void {
+  // Lets an in-flight build-tx notice it started before this invalidation.
+  contractCacheGenerations.set(contractId, getContractCacheGeneration(contractId) + 1);
   for (const [cache, index] of contractKeyIndexes) {
     const keys = index.get(contractId);
     if (!keys || keys.size === 0) continue;

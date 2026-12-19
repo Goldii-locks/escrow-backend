@@ -1,3 +1,4 @@
+import { truncateForLog } from "../src/utils/log-redaction.js";
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
@@ -749,7 +750,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     );
     expect(warnCalls).toHaveLength(1);
     const [, meta] = warnCalls[0] as [string, Record<string, unknown>];
-    expect((meta.params as Record<string, unknown>).contractId).toBe("not-a-valid-contract");
+    expect(meta.contractId).toBe(truncateForLog("not-a-valid-contract"));
   });
 
   it("warn validation log describes the invalid body without its values (#680)", async () => {

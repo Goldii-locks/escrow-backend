@@ -1,3 +1,4 @@
+import { truncateForLog } from "../src/utils/log-redaction.js";
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
@@ -231,7 +232,9 @@ describe("GET /api/jobs/:contractId – logging traces", () => {
 
   it("logs 'Invalid contractId provided' for bad contract IDs", async () => {
     await request(buildApp()).get("/api/jobs/not-a-contract");
-    expect(warnSpy).toHaveBeenCalledWith("Invalid contractId provided", { contractId: "not-a-contract" });
+    expect(warnSpy).toHaveBeenCalledWith("Invalid contractId provided", {
+      contractId: truncateForLog("not-a-contract"),
+    });
   });
 
   it("does not reject the request when API_KEY is set but not supplied", async () => {

@@ -235,6 +235,8 @@ const sorobanSymbolSchema = z
 export const BUILD_TX_MAX_VEC_ITEMS = 100;
 export const BUILD_TX_MAX_STRUCT_FIELDS = 16;
 export const BUILD_TX_MAX_DEPTH = 4;
+export const BUILD_TX_MAX_ARGS = 12;
+export const BUILD_TX_MAX_BYTES_HEX = 256;
 
 /** Computes the nesting depth of a build-tx contract argument (#927). */
 export function getBuildTxArgDepth(arg: unknown): number {
@@ -284,7 +286,8 @@ const rawBuildTxArgSchema: z.ZodType = z.discriminatedUnion("type", [
     type: z.literal("bytes"),
     value: z
       .string()
-      .regex(/^(?:[0-9a-fA-F]{2})*$/, { message: "value must be an even-length hex string" }),
+      .regex(/^(?:[0-9a-fA-F]{2})*$/, { message: "value must be an even-length hex string" })
+      .max(BUILD_TX_MAX_BYTES_HEX, `bytes value must not exceed ${BUILD_TX_MAX_BYTES_HEX} hex characters`),
   }),
   z.object({
     type: z.literal("vec"),
@@ -337,7 +340,11 @@ export const buildTxBodySchema = z.object({
     }),
   // Optional arguments for the method, defaults to an empty array. i128/u64
   // values must be decimal strings so they reach the XDR unrounded (#678).
-  args: z.array(buildTxArgSchema).optional().default([]),
+  args: z
+    .array(buildTxArgSchema)
+    .max(BUILD_TX_MAX_ARGS, `args cannot exceed ${BUILD_TX_MAX_ARGS} items`)
+    .optional()
+    .default([]),
   // The Stellar address of the transaction source account
   sourceAddress: stellarAccountField("sourceAddress"),
 });
