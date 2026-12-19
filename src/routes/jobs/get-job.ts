@@ -21,6 +21,7 @@ import {
   truncateForLog,
   rejectedQueryLogMeta,
 } from "./shared.js";
+import { buildTxArgSchema } from "../../schemas/jobs.js";
 import { getCachedJobState } from "../../indexer/job-state-cache.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
 import type {
@@ -37,6 +38,7 @@ import {
   classifySimError,
 } from "./errors.js";
 import { formatError } from "../../utils/format-error.js";
+import { Address } from "@stellar/stellar-sdk";
 import { safeCacheSet } from "../../utils/cache.js";
 
 const router = Router();
@@ -45,15 +47,25 @@ const router = Router();
 // GET|POST /api/jobs/query – allowlisted read-only contract views (#696)
 // ---------------------------------------------------------------------------
 // The frontend calls this path; arbitrary method simulation is never allowed.
-const READ_ONLY_QUERY_METHODS = new Set([
-  "is_paused",
+export const READ_ONLY_QUERY_METHODS = new Set([
+  "is_paused", // compat alias; mapped to is_emergency_paused (#1165)
+  "is_emergency_paused",
   "get_whitelisted_tokens",
   "get_platform_fee_allocation",
+  "get_escrow_state",
+  "get_reputation",
+  "get_revision_count",
 ]);
+
+const QUERY_METHOD_ARG_SPECS: Record<string, Array<"address" | "u32">> = {
+  get_reputation: ["address"],
+  get_revision_count: ["u32"],
+};
 
 async function handleReadOnlyQuery(req: Request, res: Response): Promise<void> {
   const contractId = req.method === "GET" ? req.query.contractId : req.body?.contractId;
   const method = req.method === "GET" ? req.query.method : req.body?.method;
+  const rawArgs = req.method === "GET" ? req.query.args : req.body?.args;
   if (typeof contractId !== "string" || !contractId.trim()) {
     sendError(res, 400, "contractId is required");
     return;
@@ -67,8 +79,54 @@ async function handleReadOnlyQuery(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  // Compat: is_paused is not a contract function (#1165).
+  const simulatedMethod = method === "is_paused" ? "is_emergency_paused" : method;
+  const spec = QUERY_METHOD_ARG_SPECS[simulatedMethod] ?? [];
+
+  let args: Array<{ type: string; value: unknown }> = [];
+  if (rawArgs !== undefined) {
+    if (!Array.isArray(rawArgs)) {
+      sendError(res, 400, "args must be an array");
+      return;
+    }
+    // Validate each arg using the build-tx argument format.
+    for (const [i, arg] of rawArgs.entries()) {
+      const parsed = buildTxArgSchema.safeParse(arg);
+      if (!parsed.success) {
+        sendError(res, 400, parsed.error.issues[0]?.message ?? `Invalid args[${i}]`);
+        return;
+      }
+      args.push(parsed.data as { type: string; value: unknown });
+    }
+  }
+
+  if (spec.length === 0 && args.length > 0) {
+    sendError(res, 400, `${method} does not accept arguments`);
+    return;
+  }
+  if (spec.length > 0) {
+    if (args.length !== spec.length) {
+      sendError(res, 400, `${method} requires ${spec.length} argument(s)`);
+      return;
+    }
+    for (let i = 0; i < spec.length; i++) {
+      if (args[i].type !== spec[i]) {
+        sendError(res, 400, `${method} argument ${i + 1} must be ${spec[i]}`);
+        return;
+      }
+    }
+  }
+
   try {
-    const tx = buildSimulationTx(contractId, method);
+    const scArgs = args.map((a) => {
+      if (a.type === "address") return Address.fromString(String(a.value)).toScVal();
+      if (a.type === "u32") return nativeToScVal(Number(a.value), { type: "u32" });
+      if (a.type === "u64") return nativeToScVal(BigInt(String(a.value)), { type: "u64" });
+      if (a.type === "i128") return nativeToScVal(BigInt(String(a.value)), { type: "i128" });
+      if (a.type === "bool") return nativeToScVal(a.value);
+      return nativeToScVal(a.value);
+    });
+    const tx = buildSimulationTx(contractId, simulatedMethod, ...scArgs);
     const result = await server.simulateTransaction(tx);
 
     if ("error" in result) {
