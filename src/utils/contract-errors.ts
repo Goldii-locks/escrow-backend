@@ -243,38 +243,128 @@ export const ESCROW_ERRORS: Record<number, ContractErrorDefinition> = {
     message: "Dispute evidence limit reached",
     status: 400,
   },
+  47: {
+    name: "InvalidDuration",
+    message: "Invalid duration specified",
+    status: 400,
+  },
+  48: {
+    name: "WhitelistFull",
+    message: "Token whitelist is full",
+    status: 400,
+  },
+  49: {
+    name: "WhitelistMinimum",
+    message: "Token whitelist minimum requirement not met",
+    status: 400,
+  },
+  50: {
+    name: "TooManyParties",
+    message: "Too many parties specified for escrow",
+    status: 400,
+  },
+  51: {
+    name: "MigrationRequired",
+    message: "Escrow migration is required before this operation",
+    status: 409,
+  },
+  52: {
+    name: "AlreadyMigrated",
+    message: "Escrow has already been migrated",
+    status: 409,
+  },
+  53: {
+    name: "MultiSigConfigPending",
+    message: "A multi-sig configuration change is already pending",
+    status: 409,
+  },
+  54: {
+    name: "NoPendingMultiSigConfig",
+    message: "No pending multi-sig configuration change exists",
+    status: 400,
+  },
+  55: {
+    name: "DisputePending",
+    message: "A dispute is already pending for this milestone",
+    status: 409,
+  },
+  56: {
+    name: "ReviewWindowClosed",
+    message: "The review window has closed",
+    status: 409,
+  },
+  57: {
+    name: "InvalidDeadline",
+    message: "Invalid deadline specified",
+    status: 400,
+  },
 };
 
 export const FACTORY_ERRORS: Record<number, ContractErrorDefinition> = {
-  1: {
+  1001: {
     name: "NotInitialized",
     message: "Factory contract is not initialized",
     status: 400,
   },
-  2: {
+  1002: {
     name: "AlreadyInitialized",
     message: "Factory contract has already been initialized",
     status: 409,
   },
-  3: {
+  1003: {
     name: "Unauthorized",
     message: "Caller is not authorized to invoke factory operation",
     status: 403,
   },
-  4: {
+  1004: {
     name: "TokenNotAllowed",
     message: "Token is not allowed by factory policy",
     status: 400,
   },
-  5: {
-    name: "InvalidAmount",
-    message: "Invalid amount specified to factory",
+  1005: {
+    name: "AmountTooLow",
+    message: "Amount is below the factory minimum",
     status: 400,
   },
-  6: {
+  1006: {
     name: "InvalidDisputeTimeout",
     message: "Invalid dispute timeout for factory escrow creation",
     status: 400,
+  },
+  1007: {
+    name: "InvalidToken",
+    message: "Token address is invalid",
+    status: 400,
+  },
+  1008: {
+    name: "EscrowNotFound",
+    message: "Escrow was not found in the factory registry",
+    status: 404,
+  },
+  1009: {
+    name: "TooManyTokens",
+    message: "Factory token allowlist limit reached",
+    status: 400,
+  },
+  1010: {
+    name: "ArithmeticOverflow",
+    message: "Arithmetic overflow occurred in factory calculation",
+    status: 400,
+  },
+  1011: {
+    name: "NoPendingWasmHash",
+    message: "No pending WASM hash is configured",
+    status: 400,
+  },
+  1012: {
+    name: "InvalidWasmHash",
+    message: "Invalid WASM hash provided",
+    status: 400,
+  },
+  1013: {
+    name: "Paused",
+    message: "Factory is currently paused",
+    status: 409,
   },
 };
 

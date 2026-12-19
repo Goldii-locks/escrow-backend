@@ -5,12 +5,110 @@ import {
 } from "../src/indexer/event_type_filter.js";
 
 // ---------------------------------------------------------------------------
-// EVENT_TYPES – contract-derived topics (#687)
+// EVENT_TYPES – contract-derived topics (#687, #1150)
 // ---------------------------------------------------------------------------
 
+// Pinned list of symbol_short! topics emitted by the milestone-escrow contract.
+// Update this list when the contract adds/removes event topics.
+const CONTRACT_TOPICS = [
+  "acceptarb",
+  "acceptjob",
+  "adcovls",
+  "adcovrf",
+  "admin",
+  "admincxl",
+  "adminexc",
+  "adminprp",
+  "admovrf",
+  "admovrls",
+  "admstrm",
+  "adtwsplt",
+  "adtxrfd",
+  "adtxrls",
+  "approve",
+  "arbchg",
+  "arbsplit",
+  "cancel",
+  "cancelrev",
+  "claim",
+  "cxlappr",
+  "cxlspref",
+  "deliver",
+  "dispescal",
+  "dispute",
+  "duedates",
+  "emoverrid",
+  "empause",
+  "emunpause",
+  "emunpausp",
+  "epalloc",
+  "epclaim",
+  "epspltref",
+  "evidence",
+  "extend",
+  "freerot",
+  "fund",
+  "init",
+  "intyield",
+  "iyspltref",
+  "m_ext",
+  "m_extcns",
+  "migrate",
+  "ms_add",
+  "ms_incr",
+  "ms_reduce",
+  "msadmref",
+  "msadmrel",
+  "msfund",
+  "msigappr",
+  "msigcfg",
+  "msigcfgp",
+  "msigcfgx",
+  "msiginit",
+  "mslock",
+  "msrev",
+  "overdue",
+  "p_strcns",
+  "p_stream",
+  "pause",
+  "pf_charge",
+  "pf_lock",
+  "pf_ovr",
+  "pf_set",
+  "pf_split",
+  "rep",
+  "resolve",
+  "resume",
+  "rolechg",
+  "splitref",
+  "sprefnet",
+  "sweep",
+  "taxpaid",
+  "taxrcpt",
+  "taxwh",
+  "taxwith",
+  "treasury",
+  "twspltref",
+  "unaccref",
+  "upgrade",
+  "withdraw",
+  "wldel",
+  "wtok",
+  "yldacc",
+  "yldcons",
+  "yldlock",
+  "yldrate",
+  "yldset",
+  "yldunlock",
+] as const;
+
 describe("EVENT_TYPES", () => {
+  it("matches the contract's emitted topics (drift guard, #1150)", () => {
+    expect([...EVENT_TYPES].sort()).toEqual([...CONTRACT_TOPICS].sort());
+  });
+
   it("contains exactly the contract's emitted topics", () => {
-    expect(EVENT_TYPES.length).toBe(82);
+    expect(EVENT_TYPES.length).toBe(CONTRACT_TOPICS.length);
   });
 
   it("contains the core lifecycle discriminators", () => {
@@ -27,6 +125,22 @@ describe("EVENT_TYPES", () => {
       "wtok",
       "wldel",
     ]) {
+      expect(EVENT_TYPES).toContain(topic);
+    }
+  });
+
+  it("accepts the seven previously-missing contract topics (#1150)", () => {
+    const missing = [
+      "overdue",
+      "ms_incr",
+      "pf_charge",
+      "duedates",
+      "emunpausp",
+      "rep",
+      "treasury",
+    ];
+    for (const topic of missing) {
+      expect(isKnownEventType(topic)).toBe(true);
       expect(EVENT_TYPES).toContain(topic);
     }
   });

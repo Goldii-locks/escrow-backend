@@ -156,7 +156,7 @@ describe("FAILED contract error extraction (#1088)", () => {
 
   it("uses the factory's messages for errors emitted by the configured factory", async () => {
     process.env.FACTORY_CONTRACT_ID = StrKey.encodeContract(FACTORY_ID);
-    const event = diagnosticEvent(contractErrorVal(4), { contractId: FACTORY_ID });
+    const event = diagnosticEvent(contractErrorVal(1004), { contractId: FACTORY_ID });
     expect(await failedTxError([event])).toBe("Token is not allowed by factory policy");
   });
 

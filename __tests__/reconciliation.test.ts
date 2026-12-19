@@ -147,4 +147,88 @@ describe("reconciliation (#714)", () => {
     const activeServer = getActiveServer();
     expect((activeServer as any).httpClient?.defaults?.timeout).toBe(config.rpcTimeoutMs);
   });
+
+  it("reconciles a per-milestone-funded job with payouts as a match (#1151)", async () => {
+    // No "fund" event: escrow was funded per milestone via msfund.
+    insertEvent(
+      CONTRACT,
+      "init",
+      90,
+      900,
+      JSON.stringify({ token: TOKEN })
+    );
+    insertEvent(
+      CONTRACT,
+      "msfund",
+      100,
+      1000,
+      JSON.stringify({ token: TOKEN, amount: "400" })
+    );
+    insertEvent(
+      CONTRACT,
+      "msfund",
+      101,
+      1001,
+      JSON.stringify({ token: TOKEN, amount: "600" })
+    );
+    insertEvent(
+      CONTRACT,
+      "approve",
+      102,
+      1002,
+      JSON.stringify({ token: TOKEN, amount: "400" })
+    );
+
+    const { reconcileContract } = await import("../src/indexer/reconciliation.js");
+    const result = await reconcileContract(CONTRACT, async () => 600n);
+
+    expect(result.status).toBe("match");
+    expect(result.inflow_total).toBe("1000");
+    expect(result.outflow_total).toBe("400");
+    expect(result.expected_balance).toBe("600");
+  });
+
+  it("counts added/increased milestone inflows and overdue/withdraw/sweep outflows (#1151)", async () => {
+    insertEvent(CONTRACT, "init", 1, 1, JSON.stringify({ token: TOKEN }));
+    insertEvent(CONTRACT, "ms_add", 2, 2, JSON.stringify({ amount: "100" }));
+    insertEvent(CONTRACT, "ms_incr", 3, 3, JSON.stringify({ old_amount: "100", new_amount: "150" }));
+    insertEvent(CONTRACT, "overdue", 4, 4, JSON.stringify({ amount: "20" }));
+    insertEvent(CONTRACT, "withdraw", 5, 5, JSON.stringify({ amount: "10" }));
+    insertEvent(CONTRACT, "sweep", 6, 6, JSON.stringify({ amount: "5" }));
+
+    const { reconcileContract } = await import("../src/indexer/reconciliation.js");
+    // inflow: 100 (ms_add) + 50 (ms_incr delta) = 150
+    // outflow: 20 + 10 + 5 = 35, expected 115
+    const result = await reconcileContract(CONTRACT, async () => 115n);
+
+    expect(result.status).toBe("match");
+    expect(result.inflow_total).toBe("150");
+    expect(result.outflow_total).toBe("35");
+    expect(result.expected_balance).toBe("115");
+  });
+
+  it("drift: every amount-carrying event type is classified as inflow or outflow (#1151)", async () => {
+    const {
+      AMOUNT_CARRYING_EVENT_TYPES,
+      INFLOW_EVENT_TYPES,
+      OUTFLOW_EVENT_TYPES,
+    } = await import("../src/indexer/reconciliation.js");
+
+    const classified = new Set<string>([
+      ...INFLOW_EVENT_TYPES,
+      ...OUTFLOW_EVENT_TYPES,
+    ]);
+
+    for (const type of AMOUNT_CARRYING_EVENT_TYPES) {
+      expect(classified.has(type)).toBe(true);
+    }
+
+    const amountCarrying = new Set<string>(AMOUNT_CARRYING_EVENT_TYPES as readonly string[]);
+    for (const type of classified) {
+      expect(amountCarrying.has(type)).toBe(true);
+    }
+
+    expect(new Set(AMOUNT_CARRYING_EVENT_TYPES).size).toBe(AMOUNT_CARRYING_EVENT_TYPES.length);
+    expect(classified.size).toBe(INFLOW_EVENT_TYPES.length + OUTFLOW_EVENT_TYPES.length);
+  });
 });
