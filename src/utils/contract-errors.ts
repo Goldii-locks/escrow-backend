@@ -246,35 +246,70 @@ export const ESCROW_ERRORS: Record<number, ContractErrorDefinition> = {
 };
 
 export const FACTORY_ERRORS: Record<number, ContractErrorDefinition> = {
-  1: {
+  1001: {
     name: "NotInitialized",
     message: "Factory contract is not initialized",
     status: 400,
   },
-  2: {
+  1002: {
     name: "AlreadyInitialized",
     message: "Factory contract has already been initialized",
     status: 409,
   },
-  3: {
+  1003: {
     name: "Unauthorized",
     message: "Caller is not authorized to invoke factory operation",
     status: 403,
   },
-  4: {
+  1004: {
     name: "TokenNotAllowed",
     message: "Token is not allowed by factory policy",
     status: 400,
   },
-  5: {
-    name: "InvalidAmount",
-    message: "Invalid amount specified to factory",
+  1005: {
+    name: "AmountTooLow",
+    message: "Amount is below the factory minimum",
     status: 400,
   },
-  6: {
+  1006: {
     name: "InvalidDisputeTimeout",
     message: "Invalid dispute timeout for factory escrow creation",
     status: 400,
+  },
+  1007: {
+    name: "InvalidToken",
+    message: "Token address is invalid",
+    status: 400,
+  },
+  1008: {
+    name: "EscrowNotFound",
+    message: "Escrow was not found in the factory registry",
+    status: 404,
+  },
+  1009: {
+    name: "TooManyTokens",
+    message: "Factory token allowlist limit reached",
+    status: 400,
+  },
+  1010: {
+    name: "ArithmeticOverflow",
+    message: "Arithmetic overflow occurred in factory calculation",
+    status: 400,
+  },
+  1011: {
+    name: "NoPendingWasmHash",
+    message: "No pending WASM hash is configured",
+    status: 400,
+  },
+  1012: {
+    name: "InvalidWasmHash",
+    message: "Invalid WASM hash provided",
+    status: 400,
+  },
+  1013: {
+    name: "Paused",
+    message: "Factory is currently paused",
+    status: 409,
   },
 };
 
