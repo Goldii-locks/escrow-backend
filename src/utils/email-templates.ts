@@ -53,10 +53,10 @@ const COPY: Record<NotificationEventType, NotificationCopy> = {
       `${MILESTONE_LABEL(ctx.milestoneIndex)} on contract ${ctx.contractId} has been disputed and now needs resolution.`,
   },
   auto_release_available: {
-    headline: "Auto-release available",
-    subject: (ctx) => `Auto-release is available for ${MILESTONE_LABEL(ctx.milestoneIndex).toLowerCase()}`,
+    headline: "Milestone auto-released",
+    subject: (ctx) => `${MILESTONE_LABEL(ctx.milestoneIndex)} was auto-released`,
     body: (ctx) =>
-      `${MILESTONE_LABEL(ctx.milestoneIndex)} on contract ${ctx.contractId} has reached its auto-release window and can now be released.`,
+      `${MILESTONE_LABEL(ctx.milestoneIndex)} on contract ${ctx.contractId} was automatically released after the review window elapsed.`,
   },
 };
 

@@ -23,9 +23,9 @@ import {
 // contract discriminator maps to a subscribed notification type.
 
 /**
- * Contract event discriminator -> public notification label. `claim` is the
- * on-chain milestone release (usually reached through auto-release), surfaced
- * to subscribers as "auto-release available".
+ * Contract event discriminator -> public notification label. `claim` is emitted
+ * after the on-chain auto-release transfer completes, so the notification
+ * confirms a completed release.
  */
 export const CONTRACT_EVENT_TO_NOTIFICATION: Record<string, NotificationEventType> = {
   deliver: "delivered",
