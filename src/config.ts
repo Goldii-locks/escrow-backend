@@ -181,6 +181,9 @@ export const config = {
   get feePreviewCacheTtlS(): number {
     return readIntEnv("FEE_PREVIEW_CACHE_TTL_S", 30);
   },
+  get jobStateCacheTtlS(): number {
+    return readIntEnv("JOB_STATE_CACHE_TTL_S", 5, 0);
+  },
 
   // Unsigned XDR validity window handed to the frontend (#677, #1094).
   // Previously parsed in routes/jobs/caches.ts with a silent clamp, so a

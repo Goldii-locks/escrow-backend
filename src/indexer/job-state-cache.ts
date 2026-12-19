@@ -14,8 +14,7 @@ import { safeCacheSet } from "../utils/cache.js";
  * importing the Express router.
  */
 
-const parsedTtl = parseInt(process.env.JOB_STATE_CACHE_TTL_S || "5", 10);
-export const JOB_STATE_CACHE_TTL_S = Number.isNaN(parsedTtl) ? 5 : Math.max(0, parsedTtl);
+export const JOB_STATE_CACHE_TTL_S = config.jobStateCacheTtlS;
 
 export const jobStateCache = new NodeCache({
   stdTTL: JOB_STATE_CACHE_TTL_S,
