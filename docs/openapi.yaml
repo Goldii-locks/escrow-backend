@@ -579,6 +579,12 @@ paths:
           description: Return rows after this event row id in the current order.
           schema:
             type: integer
+        - name: event_type
+          in: query
+          required: false
+          description: Filter by event type. Accepts a single value or a comma-separated list (e.g. `fund` or `fund,approve`). Unknown values return 400.
+          schema:
+            type: string
         - name: includeTotal
           in: query
           required: false

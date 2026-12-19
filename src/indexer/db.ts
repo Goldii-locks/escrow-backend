@@ -3186,6 +3186,7 @@ export interface EventHistoryOptions {
   before?: number | null;
   after?: number | null;
   includeTotal?: boolean;
+  eventTypes?: string[];
 }
 
 function parseEventCursor(value: number | null | undefined): number | null {
@@ -3208,6 +3209,7 @@ export function getEventsByContract(
   const beforeId = parseEventCursor(options.before);
   const afterId = parseEventCursor(options.after);
   const includeTotal = options.includeTotal !== false;
+  const eventTypes = options.eventTypes?.filter(Boolean) ?? [];
 
   // A cursor is a row id, but ordering is by (ledger_sequence, id), so fetch
   // the cursor row's sort key and compare the tuple. This keeps continuation
@@ -3222,31 +3224,42 @@ export function getEventsByContract(
   const before = cursorBounds(beforeId);
   const after = cursorBounds(afterId);
 
+  const eventTypeClause =
+    eventTypes.length > 0
+      ? `AND event_type IN (${eventTypes.map(() => "?").join(", ")})`
+      : "";
+
   const cursorClauses = [
-    `(@beforeLedger IS NULL OR ledger_sequence < @beforeLedger
-      OR (ledger_sequence = @beforeLedger AND id < @beforeId))`,
-    `(@afterLedger IS NULL OR ledger_sequence > @afterLedger
-      OR (ledger_sequence = @afterLedger AND id > @afterId))`,
+    `(? IS NULL OR ledger_sequence < ?
+      OR (ledger_sequence = ? AND id < ?))`,
+    `(? IS NULL OR ledger_sequence > ?
+      OR (ledger_sequence = ? AND id > ?))`,
+  ];
+
+  const baseParams: unknown[] = [
+    contractId,
+    ...eventTypes,
+    before.ledger,
+    before.ledger,
+    before.ledger,
+    before.id,
+    after.ledger,
+    after.ledger,
+    after.ledger,
+    after.id,
   ];
 
   const rows = db
     .prepare(
       `SELECT * FROM events
-       WHERE contract_id = @contractId
+       WHERE contract_id = ?
+         ${eventTypeClause}
          AND ${cursorClauses[0]}
          AND ${cursorClauses[1]}
        ORDER BY ledger_sequence ${direction}, id ${direction}
-       LIMIT @limit OFFSET @offset`
+       LIMIT ? OFFSET ?`
     )
-    .all({
-      contractId,
-      beforeLedger: before.ledger,
-      beforeId: before.id,
-      afterLedger: after.ledger,
-      afterId: after.id,
-      limit: safeLimit + 1,
-      offset,
-    }) as EventDbRow[];
+    .all(...baseParams, safeLimit + 1, offset) as EventDbRow[];
 
   const hasMore = rows.length > safeLimit;
   const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
@@ -3262,8 +3275,10 @@ export function getEventsByContract(
   let total = 0;
   if (includeTotal) {
     const totalRow = db
-      .prepare("SELECT COUNT(*) as count FROM events WHERE contract_id = ?")
-      .get(contractId) as { count: number };
+      .prepare(
+        `SELECT COUNT(*) as count FROM events WHERE contract_id = ? ${eventTypeClause}`,
+      )
+      .get(contractId, ...eventTypes) as { count: number };
     total = totalRow.count;
   }
 
