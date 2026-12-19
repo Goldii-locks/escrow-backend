@@ -235,8 +235,8 @@ const sorobanSymbolSchema = z
 export const BUILD_TX_MAX_VEC_ITEMS = 100;
 export const BUILD_TX_MAX_STRUCT_FIELDS = 16;
 export const BUILD_TX_MAX_DEPTH = 4;
-export const BUILD_TX_MAX_ARGS = 12;
-export const BUILD_TX_MAX_BYTES_HEX = 256;
+const BUILD_TX_MAX_ARGS = 12;
+const BUILD_TX_MAX_BYTES_HEX = 256;
 
 /** Computes the nesting depth of a build-tx contract argument (#927). */
 export function getBuildTxArgDepth(arg: unknown): number {
