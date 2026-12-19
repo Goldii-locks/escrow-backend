@@ -183,6 +183,11 @@ components:
           type: string
         token:
           type: string
+        fundingMode:
+          type: string
+          nullable: true
+          enum: [Upfront, PerMilestone]
+          description: Funding mode reported by the contract (get_escrow_state).
         funded:
           type: boolean
           nullable: true
@@ -660,7 +665,7 @@ paths:
   /api/jobs/{contractId}:
     get:
       summary: Fetch job state
-      description: Simulates get_job against the Soroban contract to return live escrow state. Public read-only.
+      description: Simulates get_escrow_state (falling back to get_job) against the Soroban contract to return live escrow state. Public read-only.
       parameters:
         - name: contractId
           in: path

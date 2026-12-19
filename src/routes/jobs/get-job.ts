@@ -215,13 +215,27 @@ router.get(
       // simulation; the poller invalidates the entry when it indexes a new
       // event for this contract (#679).
       const { value: job, source } = await getCachedJobState<ParsedJob>(contractId, async () => {
-        const tx = buildSimulationTx(contractId, "get_job");
-        const result = await server.simulateTransaction(tx);
+        const simulate = async (method: "get_escrow_state" | "get_job") => {
+          const tx = buildSimulationTx(contractId, method);
+          return server.simulateTransaction(tx);
+        };
+
+        let method: "get_escrow_state" | "get_job" = "get_escrow_state";
+        let result = await simulate(method);
+
+        if ("error" in result) {
+          // Older contracts may not expose get_escrow_state; fall back to get_job.
+          const msg = String(result.error);
+          if (/not found|unrecognized|missing|unknown|no such/i.test(msg)) {
+            method = "get_job";
+            result = await simulate(method);
+          }
+        }
 
         if ("error" in result) {
           const { status } = classifySimError(String(result.error));
           if (status === 404) return null;
-          logger.error("Failed to fetch job", { contractId, error: String(result.error) });
+          logger.error("Failed to fetch job", { contractId, error: String(result.error), method });
           throw new SimError(500, "Internal server error");
         }
 

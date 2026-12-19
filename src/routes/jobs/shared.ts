@@ -160,9 +160,15 @@ const decodedAddressSchema = z
 /** scValToNative yields bigint for 64-bit and wider integers, number below. */
 const decodedIntegerSchema = z.union([z.bigint(), z.number().int()]);
 
+const decodedEnumSchema = z.union([
+  z.string(),
+  z.tuple([z.string()]).transform(([s]) => s),
+]);
+
 /**
- * The contract's Job struct as decoded by scValToNative (#1081). `nullish`
- * fields may be missing (older contracts) or void, and are returned as null.
+ * The contract's Job / EscrowState struct as decoded by scValToNative (#1081).
+ * `nullish` fields may be missing (older contracts) or void, and are returned
+ * as null. Accepts both get_job and get_escrow_state shapes.
  */
 const decodedJobSchema = z.object({
   client: decodedAddressSchema,
@@ -171,11 +177,12 @@ const decodedJobSchema = z.object({
   token: decodedAddressSchema,
   funded: z.boolean().nullish(),
   auto_release_seconds: decodedIntegerSchema.nullish(),
+  funding_mode: decodedEnumSchema.nullish(),
   milestones: z.array(
     z.object({
       amount: decodedIntegerSchema,
       // Unit enum variants decode to a one-element array, e.g. ["Pending"].
-      status: z.union([z.string(), z.tuple([z.string()]).transform(([s]) => s)]),
+      status: decodedEnumSchema,
       released_amount: decodedIntegerSchema.nullish(),
       delivered_at: decodedIntegerSchema.nullish(),
       funded: z.boolean().nullish(),
@@ -208,6 +215,7 @@ export const parseJobFromResult = (result: { result?: { retval?: unknown } }, co
     freelancer: job.freelancer,
     arbiter: job.arbiter,
     token: job.token,
+    fundingMode: job.funding_mode ?? null,
     funded: job.funded ?? null,
     milestones: job.milestones.map((m, i): ParsedMilestone => ({
       index: i,
