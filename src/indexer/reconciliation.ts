@@ -29,12 +29,17 @@ import { simulationSource } from "../utils/soroban-call.js";
 import { getActiveServer } from "./poller.js";
 
 /** Event types counted as inflows to the escrow. */
-export const INFLOW_EVENT_TYPES = ["fund"] as const;
+export const INFLOW_EVENT_TYPES = [
+  "fund",
+  "msfund",
+  "ms_add",
+  "ms_incr",
+] as const;
 
 /**
  * Event types counted as outflows from the escrow. The amount field used for
  * each type is listed in `EVENT_AMOUNT_FIELDS`; types not listed there use
- * `amount`.
+ * `amount`. `ms_incr` uses a computed delta (new_amount - old_amount).
  */
 export const OUTFLOW_EVENT_TYPES = [
   "approve",
@@ -49,11 +54,45 @@ export const OUTFLOW_EVENT_TYPES = [
   "adtxrls",
   "msadmrel",
   "msadmref",
+  "overdue",
+  "withdraw",
+  "sweep",
 ] as const;
 
 const EVENT_AMOUNT_FIELDS: Partial<Record<string, string>> = {
   fund: "total_amount",
+  msfund: "amount",
+  ms_add: "amount",
+  overdue: "amount",
+  withdraw: "amount",
+  sweep: "amount",
 };
+
+/**
+ * All contract event types that carry an amount and must be classified as an
+ * inflow or outflow for reconciliation. Used by the drift test (#1151).
+ */
+export const AMOUNT_CARRYING_EVENT_TYPES = [
+  "fund",
+  "msfund",
+  "ms_add",
+  "ms_incr",
+  "approve",
+  "claim",
+  "splitref",
+  "arbsplit",
+  "epspltref",
+  "cxlspref",
+  "admovrls",
+  "admovrf",
+  "admstrm",
+  "adtxrls",
+  "msadmrel",
+  "msadmref",
+  "overdue",
+  "withdraw",
+  "sweep",
+] as const;
 
 export type ReconciliationStatus = "match" | "mismatch" | "error";
 
@@ -77,6 +116,13 @@ export type BalanceReader = (contractId: string, token: string) => Promise<bigin
 // Ledger aggregation
 // ---------------------------------------------------------------------------
 
+function asBigIntAmount(value: unknown, eventType: string, field: string): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isInteger(value)) return BigInt(value);
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return BigInt(value.trim());
+  throw new Error(`${eventType} event has invalid ${field}`);
+}
+
 function extractAmounts(
   contractId: string,
   eventTypes: readonly string[]
@@ -92,13 +138,41 @@ function extractAmounts(
 
   const amounts: Array<string | number | bigint> = [];
   for (const row of rows) {
-    const field = EVENT_AMOUNT_FIELDS[row.event_type] ?? "amount";
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(row.data_json) as Record<string, unknown>;
     } catch {
       throw new Error(`events row for ${row.event_type} has invalid data_json`);
     }
+
+    if (row.event_type === "ms_incr") {
+      const oldAmount = data.old_amount;
+      const newAmount = data.new_amount;
+      if (oldAmount === undefined || oldAmount === null) {
+        throw new Error(`${row.event_type} event is missing field "old_amount"`);
+      }
+      if (newAmount === undefined || newAmount === null) {
+        throw new Error(`${row.event_type} event is missing field "new_amount"`);
+      }
+      const delta =
+        asBigIntAmount(newAmount, row.event_type, "new_amount") -
+        asBigIntAmount(oldAmount, row.event_type, "old_amount");
+      if (delta < 0n) {
+        throw new Error(`${row.event_type} event has negative delta`);
+      }
+      amounts.push(delta);
+      continue;
+    }
+
+    // Credited payouts stay in-contract until withdrawn; withdraw is the outflow.
+    if (
+      (row.event_type === "approve" || row.event_type === "claim") &&
+      (data.credited === true || data.transferred === false)
+    ) {
+      continue;
+    }
+
+    const field = EVENT_AMOUNT_FIELDS[row.event_type] ?? "amount";
     const value = data[field];
     if (value === undefined || value === null) {
       throw new Error(`${row.event_type} event is missing field "${field}"`);
@@ -119,12 +193,12 @@ function sumOrThrow(
   return result.value;
 }
 
-/** Token address for a contract, taken from its most recent init/fund event. */
+/** Token address for a contract, taken from its most recent token-carrying event. */
 function resolveToken(contractId: string): string | null {
   const row = getDb()
     .prepare(
       `SELECT data_json FROM events
-       WHERE contract_id = ? AND event_type IN ('init', 'fund')
+       WHERE contract_id = ? AND event_type IN ('init', 'fund', 'msfund', 'ms_add', 'ms_incr')
        ORDER BY ledger_sequence DESC, id DESC LIMIT 1`
     )
     .get(contractId) as { data_json: string } | undefined;
