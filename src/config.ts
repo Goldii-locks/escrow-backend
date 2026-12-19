@@ -395,6 +395,54 @@ export const config = {
   get emailDeliveryQueueMax(): number {
     return readIntEnv("EMAIL_DELIVERY_QUEUE_MAX", 1000, 1);
   },
+
+  // ---------------------------------------------------------------------------
+  // Inclusion fee settings (#1119)
+  // ---------------------------------------------------------------------------
+  // Previously read ad-hoc inside fee-helper.ts with a permissive
+  // readPositiveIntEnv that silently fell back on any non-plain-digits value
+  // (e.g. "feeStats" with wrong case, "1e3", "100 "). Now validated at startup
+  // through config.ts so a misconfigured strategy or an impossible
+  // MAX < fixed-fee is caught immediately.
+
+  /**
+   * `INCLUSION_FEE_STRATEGY`: "fixed" (default) or "feeStats".
+   * Any other value fails startup naming the variable.
+   */
+  get inclusionFeeStrategy(): "fixed" | "feeStats" {
+    const raw = (process.env.INCLUSION_FEE_STRATEGY || "fixed").trim();
+    if (raw !== "fixed" && raw !== "feeStats") {
+      throw new Error(
+        `Invalid environment variable INCLUSION_FEE_STRATEGY=${JSON.stringify(raw)}: ` +
+          `expected "fixed" or "feeStats"`,
+      );
+    }
+    return raw;
+  },
+
+  /**
+   * `INCLUSION_FEE_STROOPS`: the fixed inclusion fee in stroops.
+   * Must be a positive integer. Defaults to the SDK's BASE_FEE (100 stroops).
+   */
+  get inclusionFeeStroops(): number {
+    return readIntEnv("INCLUSION_FEE_STROOPS", 100, 1);
+  },
+
+  /**
+   * `MAX_INCLUSION_FEE_STROOPS`: upper bound applied to fee-stats-derived fees.
+   * Must be >= INCLUSION_FEE_STROOPS; enforced in validateRelationships().
+   */
+  get maxInclusionFeeStroops(): number {
+    return readIntEnv("MAX_INCLUSION_FEE_STROOPS", 100_000, 1);
+  },
+
+  /**
+   * `INCLUSION_FEE_CACHE_TTL_S`: how long to cache the fee-stats p90 value.
+   * Defaults to 15 seconds.
+   */
+  get feeStatsCacheTtlS(): number {
+    return readIntEnv("INCLUSION_FEE_CACHE_TTL_S", 15, 1);
+  },
 } as const;
 
 /**
@@ -451,6 +499,15 @@ function validateRelationships(): void {
     throw new Error(
       `Invalid configuration: UNSIGNED_TX_MIN_REMAINING_S (${config.unsignedTxMinRemainingS}) ` +
         `must be less than UNSIGNED_TX_TIMEOUT_S (${config.unsignedTxTimeoutS})`,
+    );
+  }
+
+  // #1119: MAX must never be below the fixed fee; otherwise the clamped fee
+  // could end up below the "never below the fixed fee" guarantee.
+  if (config.maxInclusionFeeStroops < config.inclusionFeeStroops) {
+    throw new Error(
+      `Invalid configuration: MAX_INCLUSION_FEE_STROOPS (${config.maxInclusionFeeStroops}) ` +
+        `must be >= INCLUSION_FEE_STROOPS (${config.inclusionFeeStroops})`,
     );
   }
 }

@@ -22,6 +22,7 @@ import {
 } from "../utils/email-templates.js";
 import { formatError } from "../utils/format-error.js";
 import logger from "../utils/logger.js";
+import { truncateForLog } from "../utils/log-redaction.js";
 
 // ---------------------------------------------------------------------------
 // Per-contract email notifications (#1044)
@@ -78,7 +79,7 @@ router.post(
   "/email",
   validate(emailSubscribeBodySchema, "body", (req) =>
     logger.warn("Invalid email subscription request body", {
-      contractId: (req.body as { contract_id?: unknown })?.contract_id,
+      contractId: truncateForLog((req.body as { contract_id?: unknown })?.contract_id),
     }),
   ),
   async (req: Request, res: Response) => {

@@ -15,6 +15,7 @@ import {
   server,
   sendSuccess,
   sendError,
+  truncateForLog,
 } from "./shared.js";
 import { config } from "../../config.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
@@ -45,7 +46,10 @@ router.post(
   claimAutoReleaseSecurityHeaders,
   claimAutoReleaseRateLimit,
   validate(contractMilestoneParamsSchema, "params", (req) =>
-    logger.warn("Invalid params for claim-auto-release", { params: req.params }),
+    logger.warn("Invalid params for claim-auto-release", {
+      contractId: truncateForLog(req.params.contractId),
+      index: truncateForLog(req.params.index),
+    }),
   ),
   validate(claimAutoReleaseBodySchema, "body", (req, error) =>
     logger.warn("Invalid body for claim-auto-release", rejectedRequestLogMeta(req, error)),

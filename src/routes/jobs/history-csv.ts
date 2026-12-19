@@ -8,6 +8,7 @@ import {
   contractIdParamsSchema,
   sendError,
   logger,
+  truncateForLog,
 } from "./shared.js";
 import { getDb } from "../../indexer/db.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
@@ -71,7 +72,7 @@ router.get(
   jobContractSecurityHeaders,
   jobContractRateLimit,
   validate(contractIdParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided", { contractId: truncateForLog(req.params.contractId) }),
   ),
   requireKnownContract(),
   async (req: Request, res: Response) => {
@@ -148,7 +149,10 @@ router.get(
       if (!res.headersSent) {
         sendError(res, 500, "Internal server error");
       } else {
-        res.end();
+        // Headers already sent: destroying the socket causes the client to
+        // receive a connection error rather than a silent truncated 200, so
+        // it cannot mistake a partial file for a complete export (#1115).
+        res.destroy(err instanceof Error ? err : new Error(String(err)));
       }
     }
   },

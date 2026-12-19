@@ -294,3 +294,71 @@ describe("unsigned XDR env validation (#1094)", () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Issue #1119: Inclusion fee settings validation at startup
+// ---------------------------------------------------------------------------
+
+describe("inclusion fee settings validation (#1119)", () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("defaults are unchanged when variables are unset", () => {
+    delete process.env.INCLUSION_FEE_STRATEGY;
+    delete process.env.INCLUSION_FEE_STROOPS;
+    delete process.env.MAX_INCLUSION_FEE_STROOPS;
+    delete process.env.INCLUSION_FEE_CACHE_TTL_S;
+    expect(config.inclusionFeeStrategy).toBe("fixed");
+    expect(config.inclusionFeeStroops).toBe(100);
+    expect(config.maxInclusionFeeStroops).toBe(100_000);
+    expect(config.feeStatsCacheTtlS).toBe(15);
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it("INCLUSION_FEE_STRATEGY=feestats (wrong case) fails startup naming the variable", () => {
+    process.env.INCLUSION_FEE_STRATEGY = "feestats";
+    expect(() => validateConfigAtStartup()).toThrow(/INCLUSION_FEE_STRATEGY/);
+  });
+
+  it("INCLUSION_FEE_STRATEGY=fee-stats fails startup naming the variable", () => {
+    process.env.INCLUSION_FEE_STRATEGY = "fee-stats";
+    expect(() => validateConfigAtStartup()).toThrow(/INCLUSION_FEE_STRATEGY/);
+  });
+
+  it("INCLUSION_FEE_STRATEGY=feeStats passes", () => {
+    process.env.INCLUSION_FEE_STRATEGY = "feeStats";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+
+  it("INCLUSION_FEE_STROOPS=abc fails startup naming the variable", () => {
+    process.env.INCLUSION_FEE_STROOPS = "abc";
+    expect(() => validateConfigAtStartup()).toThrow(/INCLUSION_FEE_STROOPS/);
+  });
+
+  it("INCLUSION_FEE_STROOPS=100.5 (not an integer) fails startup naming the variable", () => {
+    process.env.INCLUSION_FEE_STROOPS = "100.5";
+    expect(() => validateConfigAtStartup()).toThrow(/INCLUSION_FEE_STROOPS/);
+  });
+
+  it("INCLUSION_FEE_STROOPS=0 fails startup (must be >= 1)", () => {
+    process.env.INCLUSION_FEE_STROOPS = "0";
+    expect(() => validateConfigAtStartup()).toThrow(/INCLUSION_FEE_STROOPS/);
+  });
+
+  it("MAX_INCLUSION_FEE_STROOPS below INCLUSION_FEE_STROOPS fails startup naming both", () => {
+    process.env.INCLUSION_FEE_STROOPS = "100";
+    process.env.MAX_INCLUSION_FEE_STROOPS = "50";
+    expect(() => validateConfigAtStartup()).toThrow(
+      /MAX_INCLUSION_FEE_STROOPS.*INCLUSION_FEE_STROOPS|INCLUSION_FEE_STROOPS.*MAX_INCLUSION_FEE_STROOPS/,
+    );
+  });
+
+  it("MAX_INCLUSION_FEE_STROOPS equal to INCLUSION_FEE_STROOPS passes", () => {
+    process.env.INCLUSION_FEE_STROOPS = "100";
+    process.env.MAX_INCLUSION_FEE_STROOPS = "100";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+  });
+});

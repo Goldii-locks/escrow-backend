@@ -47,6 +47,7 @@ import {
   contractIdParamsSchema,
   whitelistParamsSchema,
   contractMilestoneParamsSchema,
+  draftIdParamsSchema,
   // Schema for building transaction requests
   buildTxBodySchema,
   submitBodySchema,
@@ -67,8 +68,7 @@ import {
   type WhitelistUpdateBody,
   type WhitelistUpdateRequestBody,
   type FeePreviewQuery,
-} from "../../schemas/jobs.js";
-import {
+} from "../../schemas/jobs.js";import {
   server,
   getRpcUrl,
   simulationSource,
@@ -80,7 +80,7 @@ import { isValidStellarAddress, isValidStellarContractId } from "../../utils/ste
 import { randomUUID } from "crypto";
 
 // maskAddress lives in utils/log-redaction.ts (#866); re-exported for routes.
-export { maskAddress } from "../../utils/log-redaction.js";
+export { maskAddress, truncateForLog, rejectedQueryLogMeta } from "../../utils/log-redaction.js";
 
 export function getContractId(): string {
   return config.contractId;
@@ -301,7 +301,9 @@ export {
   claimAutoReleaseSecurityHeaders,
   updateWhitelistSecurityHeaders, buildTxSecurityHeaders,
   sendError, sendSuccess, validate, validateWithFields, createJobDraftValidation,
-  contractIdParamsSchema, whitelistParamsSchema, contractMilestoneParamsSchema, buildTxBodySchema,
+  contractIdParamsSchema, whitelistParamsSchema, contractMilestoneParamsSchema,
+  draftIdParamsSchema,
+  buildTxBodySchema,
   submitBodySchema, partialReleaseBodySchema, claimAutoReleaseBodySchema, byWalletParamsSchema,
   byWalletQuerySchema, createJobDraftBodySchema, createJobDraftLegacyBodySchema,
   whitelistUpdateBodySchema, whitelistUpdateRequestSchema, feePreviewQuerySchema,

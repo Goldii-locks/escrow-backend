@@ -17,6 +17,7 @@ import {
   server,
   scValToNative,
   buildSimulationTx,
+  truncateForLog,
 } from "./shared.js";
 import { config } from "../../config.js";
 import { classifySimError } from "./errors.js";
@@ -67,11 +68,11 @@ router.get(
   jobContractSecurityHeaders,
   jobWhitelistRateLimit,
   (req: Request, _res: Response, next: NextFunction) => {
-    logger.info("Fetching whitelisted tokens", { contractId: req.params.contractId });
+    logger.info("Fetching whitelisted tokens", { contractId: truncateForLog(req.params.contractId) });
     next();
   },
   validate(whitelistParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided", { contractId: truncateForLog(req.params.contractId) }),
   ),
   requireKnownContract(),
   async (req: Request, res: Response) => {
@@ -200,7 +201,7 @@ router.post(
   jobContractSecurityHeaders,
   whitelistUpdateRateLimit,
   validate(contractIdParamsSchema, "params", (req) =>
-    logger.warn("Invalid contractId provided for whitelist update", { contractId: req.params.contractId }),
+    logger.warn("Invalid contractId provided for whitelist update", { contractId: truncateForLog(req.params.contractId) }),
   ),
   validate(whitelistUpdateRequestSchema, "body", (req, error) =>
     logger.warn("Invalid body provided for whitelist update", rejectedRequestLogMeta(req, error)),

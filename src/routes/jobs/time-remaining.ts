@@ -12,6 +12,7 @@ import {
   server,
   scValToNative,
   buildSimulationTx,
+  truncateForLog,
 } from "./shared.js";
 
 import {
@@ -41,7 +42,10 @@ router.get(
   timeRemainingSecurityHeaders,
   timeRemainingRateLimit,
   validate(contractMilestoneParamsSchema, "params", (req) =>
-    logger.warn("Invalid params for time-remaining", { params: req.params }),
+    logger.warn("Invalid params for time-remaining", {
+      contractId: truncateForLog(req.params.contractId),
+      index: truncateForLog(req.params.index),
+    }),
   ),
   requireKnownContract(),
   async (req: Request, res: Response) => {
