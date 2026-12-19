@@ -14,6 +14,7 @@ import {
   isValidStellarContractId,
   server,
   parseJobFromResult,
+  readEscrowStateFlags,
   type ParsedJob,
   convertScValToNativeStrings,
   maskAddress,
@@ -225,7 +226,10 @@ router.get(
           throw new SimError(500, "Internal server error");
         }
 
-        return parseJobFromResult(result, contractId);
+        const base = parseJobFromResult(result, contractId);
+        if (!base) return null;
+        const flags = await readEscrowStateFlags(contractId);
+        return { ...base, ...flags };
       });
 
       if (source !== "rpc") {

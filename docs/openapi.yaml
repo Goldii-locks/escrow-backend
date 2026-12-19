@@ -196,6 +196,15 @@ components:
           description: >
             Seconds after deliveredAt before a milestone can be auto-released.
             Null when the contract does not report it.
+        pausedByAdmin:
+          type: boolean
+          description: Whether the escrow is paused by admin.
+        pausedByEmergency:
+          type: boolean
+          description: Whether the escrow is paused by emergency controls.
+        cancelLocked:
+          type: boolean
+          description: Whether cancellation is locked.
 
     JobDraft:
       type: object

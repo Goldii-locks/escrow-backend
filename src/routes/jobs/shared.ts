@@ -9,6 +9,7 @@ import {
   scValToNative,
   Address,
 } from "@stellar/stellar-sdk";
+import { SimError, classifySimError } from "../../utils/soroban-call.js";
 import {
   getJobsByWallet,
   getEventsByContract,
@@ -185,6 +186,68 @@ const decodedJobSchema = z.object({
   ),
 });
 
+export interface EscrowStateFlags {
+  pausedByAdmin: boolean;
+  pausedByEmergency: boolean;
+  cancelLocked: boolean;
+}
+
+export const DEFAULT_ESCROW_STATE_FLAGS: EscrowStateFlags = {
+  pausedByAdmin: false,
+  pausedByEmergency: false,
+  cancelLocked: false,
+};
+
+export function parseEscrowStateFlags(value: unknown): EscrowStateFlags {
+  if (!value || typeof value !== "object") return { ...DEFAULT_ESCROW_STATE_FLAGS };
+  const obj = value as Record<string, unknown>;
+  const pickBool = (...keys: string[]): boolean => {
+    for (const key of keys) {
+      const v = obj[key];
+      if (typeof v === "boolean") return v;
+      // Some decoders may represent enums/flags as tagged objects; handle common case.
+      if (v && typeof v === "object" && "tag" in (v as Record<string, unknown>)) {
+        const tag = String((v as Record<string, unknown>).tag).toLowerCase();
+        if (tag === "true") return true;
+        if (tag === "false") return false;
+      }
+    }
+    return false;
+  };
+
+  return {
+    pausedByAdmin: pickBool("pausedByAdmin", "paused_by_admin", "admin_paused"),
+    pausedByEmergency: pickBool("pausedByEmergency", "paused_by_emergency", "emergency_paused"),
+    cancelLocked: pickBool("cancelLocked", "cancel_locked", "cancellation_locked", "is_cancel_locked"),
+  };
+}
+
+export async function readEscrowStateFlags(contractId: string): Promise<EscrowStateFlags> {
+  const tx = buildSimulationTx(contractId, "get_escrow_state");
+  const result = await server.simulateTransaction(tx);
+
+  if ("error" in result) {
+    const msg = String(result.error);
+    // Older contracts may not expose get_escrow_state; don't break reads.
+    if (/unimplemented|not found|missing|no such|unknown/i.test(msg)) {
+      logger.warn("get_escrow_state unavailable; defaulting lock flags", { contractId, error: msg });
+      return { ...DEFAULT_ESCROW_STATE_FLAGS };
+    }
+    const { status } = classifySimError(msg);
+    if (status === 404) {
+      return { ...DEFAULT_ESCROW_STATE_FLAGS };
+    }
+    throw new SimError(status, "Internal server error");
+  }
+
+  if (!("result" in result) || !result.result?.retval) {
+    return { ...DEFAULT_ESCROW_STATE_FLAGS };
+  }
+
+  const decoded = scValToNative(result.result.retval as Parameters<typeof scValToNative>[0]);
+  return parseEscrowStateFlags(decoded);
+}
+
 export const parseJobFromResult = (result: { result?: { retval?: unknown } }, contractId: string) => {
   if (!("result" in result) || !result.result?.retval) return null;
 
@@ -221,6 +284,7 @@ export const parseJobFromResult = (result: { result?: { retval?: unknown } }, co
     })),
     autoReleaseSeconds:
       job.auto_release_seconds == null ? null : Number(job.auto_release_seconds),
+    ...DEFAULT_ESCROW_STATE_FLAGS,
   };
 };
 

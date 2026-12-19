@@ -2,6 +2,7 @@ import { truncateForLog } from "../src/utils/log-redaction.js";
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
+import { nativeToScVal } from "@stellar/stellar-sdk";
 import { autoAuth } from "./helpers/api-key-helper.js";
 import logger from "../src/utils/logger.js";
 import { jobScVal, CLIENT, FREELANCER, ARBITER, TOKEN } from "./helpers/scval-fixtures.js";
@@ -181,11 +182,35 @@ describe("GET /api/jobs/:contractId – response format and status codes", () =>
       token: TOKEN,
       funded: true,
       autoReleaseSeconds: null,
+      pausedByAdmin: false,
+      pausedByEmergency: false,
+      cancelLocked: false,
       milestones: [{
         index: 0, amount: "100", releasedAmount: null, status: "Delivered",
         deliveredAt: null, funded: null, specHash: null, deliverable: null,
       }],
     });
+  });
+
+  it("returns pause and cancel-lock flags from get_escrow_state", async () => {
+    const jobRetval = jobScVal([{ amount: 100n, status: "Delivered" }]);
+    const stateRetval = nativeToScVal({
+      paused_by_admin: true,
+      paused_by_emergency: false,
+      cancel_locked: true,
+    });
+
+    mockSimulateTransaction
+      .mockResolvedValueOnce({ result: { retval: jobRetval } })
+      .mockResolvedValueOnce({ result: { retval: stateRetval } });
+
+    const res = await request(buildApp())
+      .get(`/api/jobs/${VALID_CONTRACT}`)
+      .expect(200);
+
+    expect(res.body.data.pausedByAdmin).toBe(true);
+    expect(res.body.data.pausedByEmergency).toBe(false);
+    expect(res.body.data.cancelLocked).toBe(true);
   });
 });
 
