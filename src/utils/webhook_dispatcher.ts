@@ -14,6 +14,7 @@ import {
   removeSubscription,
   getActiveSubscriptions,
   getActiveContractIds,
+  countSubscriptionsForContract,
   type WebhookSubscription,
   type WebhookSubscriptionFilters,
 } from "../indexer/db.js";
@@ -23,6 +24,7 @@ import { EVENT_TYPES } from "../indexer/event_type_filter.js";
 import { webhookFiltersSchema } from "../schemas/webhooks.js";
 import logger from "./logger.js";
 import { validateWebhookUrl } from "./webhook-url-guard.js";
+import { config } from "../config.js";
 
 export const WEBHOOK_DISPATCHER_ROUTE_PREFIX = "/api/webhooks";
 const EVENT_TYPE_SET = new Set<string>(EVENT_TYPES);
@@ -188,6 +190,21 @@ export function dispatchSubscribe(
     return { ok: false, status: 400, error: urlCheck.error, traceId };
   }
 
+  // Subscribing needs the admin key, so an unbounded webhook_url or an
+  // unbounded number of subscriptions on one contract is not an anonymous
+  // attack, but it bounds the blast radius of a leaked or misused key (#1137).
+  if (input.webhook_url.length > config.webhookMaxUrlLength) {
+    const error = `webhook_url must not exceed ${config.webhookMaxUrlLength} characters`;
+    logger.debug("webhook_dispatcher subscribe response sent", {
+      traceId,
+      route,
+      status: 400,
+      success: false,
+      error,
+    });
+    return { ok: false, status: 400, error, traceId };
+  }
+
   const normalized = normalizeEventTypes(input.event_types);
   if (!normalized.ok) {
     logger.debug("webhook_dispatcher subscribe response sent", {
@@ -236,6 +253,25 @@ export function dispatchSubscribe(
         contractId: input.contract_id,
       });
       return { ok: false, status: 404, error, traceId };
+    }
+
+    // Re-subscribing the same URL updates its existing row rather than
+    // adding one, so it is excluded from the cap (#1137).
+    const existingCount = countSubscriptionsForContract(
+      input.contract_id,
+      input.webhook_url
+    );
+    if (existingCount >= config.webhookMaxSubscriptionsPerContract) {
+      const error = `Contract already has ${config.webhookMaxSubscriptionsPerContract} webhook subscriptions`;
+      logger.debug("webhook_dispatcher subscribe response sent", {
+        traceId,
+        route,
+        status: 409,
+        success: false,
+        error,
+        contractId: input.contract_id,
+      });
+      return { ok: false, status: 409, error, traceId };
     }
 
     const subscription = addSubscription(
