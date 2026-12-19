@@ -40,6 +40,18 @@ const VALID_BODY = {
   sourceAddress: "GAODBHVR63Z56MVQRBEJSYM2H5423LJ4WAPUUBOFG4JYY72S6ROKVZRX",
 };
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = "CDD5WKK3WT3QVKXMXTJNDIXE4T73FK6GGXDSD6UTJAH6YYZU52SQ4MUH";
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("POST /api/jobs/build-tx — response metadata (#962)", () => {
   beforeEach(() => {
     resetBuildTxRateLimitBuckets();
@@ -86,7 +98,11 @@ describe("POST /api/jobs/build-tx — response metadata (#962)", () => {
     expect(res.body.data.hash).toBe(
       Buffer.from(TransactionBuilder.fromXDR(tx.toXDR(), Networks.TESTNET).hash()).toString("hex"),
     );
-    expect(res.body.data.validUntil).toBe(Number(tx.timeBounds?.maxTime));
+    // The server builds its tx from wall-clock time a moment after this local
+    // one, so the bounds differ by a second when the tick lands in between;
+    // the invariant is that validUntil is the tx's maxTime, give or take the
+    // construction skew (#962).
+    expect(Math.abs(res.body.data.validUntil - Number(tx.timeBounds?.maxTime))).toBeLessThanOrEqual(1);
     expect(res.body.data.fee).toEqual({
       total: "250",
       inclusion: "100",

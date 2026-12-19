@@ -56,6 +56,18 @@ function buildApp() {
 const BULK_REJECTED =
   "Bulk whitelist update is not supported: submit one { token, action, adminAddress } request per address to receive a signable transaction";
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = VALID_CONTRACT;
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("POST /api/jobs/:contractId/whitelist/update", () => {
   beforeEach(() => {
     mockGetAccount.mockReset();

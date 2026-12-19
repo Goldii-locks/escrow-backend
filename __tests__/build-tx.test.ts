@@ -61,6 +61,18 @@ beforeEach(() => {
   (mockLogger.debug as ReturnType<typeof jest.fn>).mockClear();
 });
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("POST /api/jobs/build-tx — error sanitization (#70)", () => {
   beforeEach(() => {
     resetBuildTxRateLimitBuckets();
@@ -664,64 +676,36 @@ describe("POST /api/jobs/build-tx — Winston traces (#109)", () => {
     });
   });
 
-  it("logs Build-tx request received with path vars and traceId", async () => {
+  // #1093: one info line per build-tx naming where the XDR came from; status
+  // and duration are already written by the HTTP request logger.
+  it("logs exactly one info line — Build-tx request processed with source and path vars (#1093)", async () => {
     mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
 
-    const calls = infoCallsFor("Build-tx request received");
+    const calls = infoCallsFor("Build-tx request processed");
     expect(calls).toHaveLength(1);
+    // The issue budget: at most two info lines per successful build-tx.
+    expect((mockLogger.info as ReturnType<typeof jest.fn>).mock.calls.length).toBeLessThanOrEqual(2);
     const meta = calls[0][1] as Record<string, unknown>;
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_BODY.contractId);
     expect(meta.method).toBe(VALID_BODY.method);
     expect(meta.sourceAddress).toBe(VALID_BODY.sourceAddress);
+    expect(meta.source).toBe("rpc");
   });
 
-  it("logs Build-tx handler entered with path vars, params, and bodyKeys", async () => {
+  it("no longer logs the removed request/response lines (#1093)", async () => {
     mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
 
-    const calls = debugCallsFor("Build-tx handler entered");
-    expect(calls).toHaveLength(1);
-    const meta = calls[0][1] as Record<string, unknown>;
-    expect(typeof meta.traceId).toBe("string");
-    expect(meta.contractId).toBe(VALID_BODY.contractId);
-    expect(meta.method).toBe(VALID_BODY.method);
-    expect(meta.sourceAddress).toBe(VALID_BODY.sourceAddress);
-    expect(meta.argCount).toBe(0);
-    expect(Array.isArray(meta.bodyKeys)).toBe(true);
-    expect((meta.bodyKeys as string[]).includes("contractId")).toBe(true);
-  });
-
-  it("logs Build-tx response sent with status=200 and path vars on success", async () => {
-    mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
-
-    await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
-
-    const calls = infoCallsFor("Build-tx response sent");
-    expect(calls.length).toBeGreaterThanOrEqual(1);
-    const meta = calls[calls.length - 1][1] as Record<string, unknown>;
-    expect(typeof meta.traceId).toBe("string");
-    expect(meta.contractId).toBe(VALID_BODY.contractId);
-    expect(meta.method).toBe(VALID_BODY.method);
-    expect(meta.sourceAddress).toBe(VALID_BODY.sourceAddress);
-    expect(meta.status).toBe(200);
-    expect(meta.success).toBe(true);
-  });
-
-  it("logs Build-tx response body prepared with success and xdrLength on success", async () => {
-    mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
-
-    await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
-
-    const calls = debugCallsFor("Build-tx response body prepared");
-    expect(calls.length).toBeGreaterThanOrEqual(1);
-    const meta = calls[calls.length - 1][1] as Record<string, unknown>;
-    expect(meta.success).toBe(true);
-    expect(meta.xdrLength).toBe("AAAAAQ==".length);
-    expect(meta.contractId).toBe(VALID_BODY.contractId);
+    expect(infoCallsFor("Build-tx request received")).toHaveLength(0);
+    expect(infoCallsFor("Build-tx response sent")).toHaveLength(0);
+    expect(infoCallsFor("Build-tx XDR built successfully")).toHaveLength(0);
+    expect(infoCallsFor("Build-tx XDR served from cache")).toHaveLength(0);
+    expect(debugCallsFor("Build-tx handler entered")).toHaveLength(0);
+    expect(debugCallsFor("Build-tx response body prepared")).toHaveLength(0);
   });
 
   it("logs Failed to build build-tx transaction with traceId, path vars, and error on RPC failure", async () => {
@@ -741,42 +725,44 @@ describe("POST /api/jobs/build-tx — Winston traces (#109)", () => {
     expect(meta.error).toBe("rpc boom");
   });
 
-  it("logs Build-tx response sent with status=500 + success=false on RPC failure", async () => {
+  it("logs one info line with source=rpc and no response-sent line on RPC failure (#1093)", async () => {
     mockPrepareTransaction.mockRejectedValue(new Error("rpc boom"));
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(500);
 
-    const calls = infoCallsFor("Build-tx response sent");
-    expect(calls.length).toBeGreaterThanOrEqual(1);
-    const meta = calls[calls.length - 1][1] as Record<string, unknown>;
-    expect(meta.status).toBe(500);
-    expect(meta.success).toBe(false);
+    const calls = infoCallsFor("Build-tx request processed");
+    expect(calls).toHaveLength(1);
+    const meta = calls[0][1] as Record<string, unknown>;
+    expect(meta.source).toBe("rpc");
     expect(meta.contractId).toBe(VALID_BODY.contractId);
+    expect(infoCallsFor("Build-tx response sent")).toHaveLength(0);
+    expect(debugCallsFor("Build-tx error response body prepared")).toHaveLength(0);
   });
 
-  it("traceId is consistent across request received and success logs", async () => {
+  it("traceId is consistent across the info line and debug logs", async () => {
     mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
 
-    const receivedId = infoCallsFor("Build-tx request received")[0][1].traceId as string;
-    const successId = infoCallsFor("Build-tx XDR built successfully")[0][1].traceId as string;
-    expect(receivedId).toBe(successId);
+    const infoId = infoCallsFor("Build-tx request processed")[0][1].traceId as string;
+    const debugId = debugCallsFor("Checking build-tx cache")[0][1].traceId as string;
+    expect(typeof infoId).toBe("string");
+    expect(infoId).toBe(debugId);
   });
 
-  it("traceId is consistent across request received and error logs", async () => {
+  it("traceId is consistent across the info line and error logs", async () => {
     mockPrepareTransaction.mockRejectedValue(new Error("boom"));
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(500);
 
-    const receivedId = infoCallsFor("Build-tx request received")[0][1].traceId as string;
+    const infoId = infoCallsFor("Build-tx request processed")[0][1].traceId as string;
     const errCalls = (mockLogger.error as ReturnType<typeof jest.fn>).mock.calls.filter(
       ([m]) => m === "Failed to build build-tx transaction",
     );
-    expect(errCalls[0][1].traceId).toBe(receivedId);
+    expect(errCalls[0][1].traceId).toBe(infoId);
   });
 
-  it("logs cache-hit served with source=cache and path vars", async () => {
+  it("logs source=cache on the info line for a cache hit (#1093)", async () => {
     mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
@@ -785,13 +771,12 @@ describe("POST /api/jobs/build-tx — Winston traces (#109)", () => {
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
 
-    const calls = infoCallsFor("Build-tx XDR served from cache");
+    const calls = infoCallsFor("Build-tx request processed");
     expect(calls).toHaveLength(1);
     const meta = calls[0][1] as Record<string, unknown>;
     expect(meta.source).toBe("cache");
     expect(meta.contractId).toBe(VALID_BODY.contractId);
     expect(typeof meta.traceId).toBe("string");
-    expect(meta.xdrLength).toBe("AAAAAQ==".length);
   });
 
   it("logs Build-tx error caught with stack + path vars on RPC failure", async () => {
@@ -807,24 +792,12 @@ describe("POST /api/jobs/build-tx — Winston traces (#109)", () => {
     expect(meta.contractId).toBe(VALID_BODY.contractId);
   });
 
-  it("logs Build-tx error response body prepared with client-safe message", async () => {
-    mockPrepareTransaction.mockRejectedValue(new Error("rpc boom"));
-
-    await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(500);
-
-    const calls = debugCallsFor("Build-tx error response body prepared");
-    expect(calls).toHaveLength(1);
-    const meta = calls[0][1] as Record<string, unknown>;
-    expect(meta.success).toBe(false);
-    expect(meta.clientError).toBe("Internal server error");
-  });
-
-  it("logs Build-tx XDR built successfully with xdrLength on success", async () => {
+  it("keeps traceId, path vars and xdrLength on the cache-store debug line (#1093)", async () => {
     mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("aa".repeat(32), "hex"), fee: "100" });
 
     await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(200);
 
-    const calls = infoCallsFor("Build-tx XDR built successfully");
+    const calls = debugCallsFor("Storing build-tx payload in cache");
     expect(calls).toHaveLength(1);
     const meta = calls[0][1] as Record<string, unknown>;
     expect(typeof meta.traceId).toBe("string");

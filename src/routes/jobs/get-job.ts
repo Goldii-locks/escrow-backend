@@ -20,6 +20,7 @@ import {
   buildSimulationTx,
 } from "./shared.js";
 import { getCachedJobState } from "../../indexer/job-state-cache.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 import type {
   RequestWithValidatedQuery,
   FeePreviewQuery,
@@ -94,8 +95,8 @@ async function handleReadOnlyQuery(req: Request, res: Response): Promise<void> {
   }
 }
 
-router.get("/query", jobContractSecurityHeaders, jobContractRateLimit, handleReadOnlyQuery);
-router.post("/query", jobContractSecurityHeaders, jobContractRateLimit, handleReadOnlyQuery);
+router.get("/query", jobContractSecurityHeaders, jobContractRateLimit, requireKnownContract(), handleReadOnlyQuery);
+router.post("/query", jobContractSecurityHeaders, jobContractRateLimit, requireKnownContract(), handleReadOnlyQuery);
 
 // GET /api/jobs/whitelisted-tokens?contractId= – alias the frontend calls (#696).
 router.get("/whitelisted-tokens", (req: Request, res: Response) => {
@@ -119,6 +120,7 @@ router.get(
   validate(contractIdParamsSchema, "params", (req) =>
     logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
   ),
+  requireKnownContract(),
   validate(feePreviewQuerySchema, "query", (req) =>
     logger.warn("Invalid fee-preview query", { query: req.query }),
   ),
@@ -195,6 +197,7 @@ router.get(
   validate(contractIdParamsSchema, "params", (req) =>
     logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
 

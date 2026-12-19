@@ -32,6 +32,7 @@ import {
 } from "./caches.js";
 import { cachedSingleFlight } from "./dedupe.js";
 import { formatError } from "../../utils/format-error.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 
 const router = Router();
 
@@ -49,6 +50,7 @@ router.post(
   validate(claimAutoReleaseBodySchema, "body", (req, error) =>
     logger.warn("Invalid body for claim-auto-release", rejectedRequestLogMeta(req, error)),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
     const { index } = req.params;

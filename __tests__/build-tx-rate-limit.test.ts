@@ -30,6 +30,18 @@ const VALID_BODY = {
   sourceAddress: "GAODBHVR63Z56MVQRBEJSYM2H5423LJ4WAPUUBOFG4JYY72S6ROKVZRX",
 };
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("POST /api/jobs/build-tx – rate limiting", () => {
   const originalMax = process.env.BUILD_TX_RATE_MAX;
   const originalWindow = process.env.BUILD_TX_RATE_WINDOW_MS;

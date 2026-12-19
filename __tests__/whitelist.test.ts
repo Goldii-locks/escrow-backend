@@ -50,6 +50,18 @@ function buildApp() {
   return app;
 }
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = VALID_CONTRACT;
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("GET /api/jobs/:contractId/whitelist", () => {
   const originalApiKey = process.env.API_KEY;
   const originalMax = process.env.JOB_WHITELIST_RATE_MAX;
@@ -681,6 +693,9 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
 
       const app = buildApp();
       const r1 = await request(app).get(`/api/jobs/${VALID_CONTRACT}/whitelist`).expect(200);
+      // #1091: the known-contract gate serves the configured contract; switch
+      // the configured id for the second request so it also reaches the route.
+      process.env.CONTRACT_ID = SECOND_CONTRACT;
       const r2 = await request(app).get(`/api/jobs/${SECOND_CONTRACT}/whitelist`).expect(200);
 
       expect(r1.body.data.tokens).toEqual([TOKEN_A]);

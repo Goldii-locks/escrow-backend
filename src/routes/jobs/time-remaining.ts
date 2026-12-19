@@ -24,6 +24,7 @@ import {
   classifySimError,
 } from "./errors.js";
 import { formatError } from "../../utils/format-error.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 import { safeCacheSet } from "../../utils/cache.js";
 
 const router = Router();
@@ -42,6 +43,7 @@ router.get(
   validate(contractMilestoneParamsSchema, "params", (req) =>
     logger.warn("Invalid params for time-remaining", { params: req.params }),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
     const { index } = req.params;

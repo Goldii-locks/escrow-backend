@@ -10,6 +10,7 @@ import {
   logger,
 } from "./shared.js";
 import { getDb } from "../../indexer/db.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 import { formatRowToCsv } from "../../utils/csv-serializer.js";
 import {
   getCachedTokenDecimals,
@@ -72,6 +73,7 @@ router.get(
   validate(contractIdParamsSchema, "params", (req) =>
     logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
     try {

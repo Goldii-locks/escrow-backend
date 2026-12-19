@@ -30,6 +30,7 @@ import { whitelistCache ,
   UNSIGNED_TX_TIMEOUT_S,
 } from "./caches.js";
 import { formatError } from "../../utils/format-error.js";
+import { requireKnownContract } from "../../middleware/known-contract.js";
 import { safeCacheSet } from "../../utils/cache.js";
 
 /** True when `contractId` is the configured escrow factory. */
@@ -72,6 +73,7 @@ router.get(
   validate(whitelistParamsSchema, "params", (req) =>
     logger.warn("Invalid contractId provided", { contractId: req.params.contractId }),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
 
@@ -203,6 +205,7 @@ router.post(
   validate(whitelistUpdateRequestSchema, "body", (req, error) =>
     logger.warn("Invalid body provided for whitelist update", rejectedRequestLogMeta(req, error)),
   ),
+  requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
     const body = req.body as WhitelistUpdateRequestBody;

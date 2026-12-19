@@ -86,6 +86,18 @@ beforeEach(() => {
   mockGetAccount.mockImplementation(async () => new Account(VALID_ADDRESS, "1"));
 });
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = VALID_CONTRACT;
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe("partial-release amount (#678)", () => {
   it.each([
     ["a small JSON number", 100],

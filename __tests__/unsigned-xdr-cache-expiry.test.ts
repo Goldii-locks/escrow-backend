@@ -121,6 +121,18 @@ it("uses a 120–300s signing window for unsigned transactions", () => {
   expect(UNSIGNED_TX_TIMEOUT_S).toBeLessThanOrEqual(300);
 });
 
+// #1091 known-contract gate: declare the fixture contract as served by this
+// deployment so requests reach the route under test instead of the 404 the
+// gate returns for contracts this deployment does not serve.
+const knownContractEnvBackup = process.env.CONTRACT_ID;
+beforeEach(() => {
+  process.env.CONTRACT_ID = VALID_CONTRACT;
+});
+afterAll(() => {
+  if (knownContractEnvBackup === undefined) delete process.env.CONTRACT_ID;
+  else process.env.CONTRACT_ID = knownContractEnvBackup;
+});
+
 describe.each(ROUTES)("$name unsigned XDR cache (#677)", ({ path, body }) => {
   it("sets time bounds of now + UNSIGNED_TX_TIMEOUT_S", async () => {
     const res = await request(app).post(path).send(body).expect(200);
