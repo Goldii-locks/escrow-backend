@@ -269,6 +269,77 @@ paths:
               schema:
                 type: string
 
+  /api/templates:
+    get:
+      summary: List a wallet's milestone templates
+      parameters:
+        - name: wallet
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Templates saved for the wallet
+        '400':
+          description: wallet query parameter is missing
+    post:
+      summary: Save a milestone template for a wallet
+      description: Milestone percentages must sum to 100.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [walletAddress, name, milestones]
+              properties:
+                walletAddress:
+                  type: string
+                name:
+                  type: string
+                milestones:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [title, percentage]
+                    properties:
+                      title:
+                        type: string
+                      description:
+                        type: string
+                      percentage:
+                        type: number
+      responses:
+        '201':
+          description: Template created
+        '400':
+          description: Invalid payload or percentages do not sum to 100
+
+  /api/templates/{id}:
+    delete:
+      summary: Delete a wallet's milestone template
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: wallet
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Template deleted
+        '400':
+          description: wallet query parameter is missing
+        '404':
+          description: Template not found
+
   /ready:
     get:
       summary: Readiness probe
