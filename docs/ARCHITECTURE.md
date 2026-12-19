@@ -104,6 +104,7 @@ Legend:
 | `src/routes/jobs/whitelist.ts` | live | — |
 | `src/routes/notifications.ts` | live | — |
 | `src/routes/stats.ts` | live | — |
+| `src/routes/templates.ts` | live | — |
 | `src/routes/tokens.ts` | live | — |
 | `src/routes/wallets.ts` | live | — |
 | `src/routes/webhooks.ts` | live | — |

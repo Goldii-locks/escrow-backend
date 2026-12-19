@@ -10,6 +10,7 @@ import clientErrorRoutes from "./routes/client-errors.js";
 import cspReportRoutes from "./routes/csp-report.js";
 import disputeRoutes from "./routes/disputes.js";
 import walletRoutes from "./routes/wallets.js";
+import templateRoutes from "./routes/templates.js";
 import arbiterRoutes from "./routes/arbiters.js";
 import arbiterProfileRoutes from "./routes/arbiter-profile.js";
 import { generalLimiter } from "./middleware/rateLimiter.js";
@@ -174,6 +175,7 @@ export function createApp(): express.Express {
   app.use("/api/v1/stats", statsRoutes);
   app.use("/api/v1/disputes", disputeRoutes);
   app.use("/api/v1/wallets", walletRoutes);
+  app.use("/api/v1/templates", templateRoutes);
   app.use("/api/v1/arbiters", arbiterRoutes);
   app.use("/api/v1/arbiters", arbiterProfileRoutes);
   app.use("/api/jobs", jobRoutes);
@@ -183,6 +185,7 @@ export function createApp(): express.Express {
   app.use("/api/tokens", tokenRoutes);
   app.use("/api/stats", statsRoutes);
   app.use("/api/wallets", walletRoutes);
+  app.use("/api/templates", templateRoutes);
   app.use("/api/disputes", disputeRoutes);
   app.use("/api/arbiters", arbiterRoutes);
   app.use("/api/arbiters", arbiterProfileRoutes);
