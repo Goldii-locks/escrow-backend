@@ -178,6 +178,8 @@ const decodedJobSchema = z.object({
   funded: z.boolean().nullish(),
   auto_release_seconds: decodedIntegerSchema.nullish(),
   funding_mode: decodedEnumSchema.nullish(),
+  funded_at: decodedIntegerSchema.nullish(),
+  accepted_count: decodedIntegerSchema.nullish(),
   milestones: z.array(
     z.object({
       amount: decodedIntegerSchema,
@@ -185,6 +187,7 @@ const decodedJobSchema = z.object({
       status: decodedEnumSchema,
       released_amount: decodedIntegerSchema.nullish(),
       delivered_at: decodedIntegerSchema.nullish(),
+      due_at: decodedIntegerSchema.nullish(),
       funded: z.boolean().nullish(),
       spec_hash: z.unknown().optional(),
       deliverable: z.unknown().optional(),
@@ -217,12 +220,15 @@ export const parseJobFromResult = (result: { result?: { retval?: unknown } }, co
     token: job.token,
     fundingMode: job.funding_mode ?? null,
     funded: job.funded ?? null,
+    fundedAt: job.funded_at == null ? null : Number(job.funded_at) * 1000,
+    acceptedCount: job.accepted_count == null ? null : Number(job.accepted_count),
     milestones: job.milestones.map((m, i): ParsedMilestone => ({
       index: i,
       amount: String(m.amount),
       releasedAmount: m.released_amount == null ? null : String(m.released_amount),
       status: m.status,
       deliveredAt: m.delivered_at == null ? null : Number(m.delivered_at),
+      dueAt: m.due_at == null ? null : Number(m.due_at),
       funded: m.funded ?? null,
       specHash: hashToHex(m.spec_hash),
       deliverable: hashToHex(m.deliverable),
@@ -243,6 +249,8 @@ export interface ParsedMilestone {
   status: string;
   /** Ledger timestamp (seconds) of delivery; 0 when not delivered. */
   deliveredAt: number | null;
+  /** Ledger timestamp (seconds) deadline, or null when unset. */
+  dueAt: number | null;
   funded: boolean | null;
   /** Lowercase hex, or null when unset / all zeroes. */
   specHash: string | null;

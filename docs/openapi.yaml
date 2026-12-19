@@ -158,6 +158,10 @@ components:
           description: >
             Ledger timestamp (seconds) of delivery; 0 when not delivered. Null
             when the contract does not report it.
+        dueAt:
+          type: integer
+          nullable: true
+          description: Ledger timestamp (seconds) deadline, or null when unset.
         funded:
           type: boolean
           nullable: true
@@ -191,6 +195,14 @@ components:
         funded:
           type: boolean
           nullable: true
+        fundedAt:
+          type: integer
+          nullable: true
+          description: Funding timestamp in epoch milliseconds, or null when unknown.
+        acceptedCount:
+          type: integer
+          nullable: true
+          description: Number of accepted milestones, or null when unknown.
         milestones:
           type: array
           items:
