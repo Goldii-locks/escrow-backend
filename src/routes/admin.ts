@@ -10,6 +10,7 @@ import {
   getActiveSubscriptions,
   getDisabledSubscriptions,
   getAdminJobs,
+  getAdminOverview,
 } from "../indexer/db.js";
 import { getIndexerUptimeSeconds } from "../indexer/status.js";
 import { getLatestReconciliationResults } from "../indexer/reconciliation.js";
@@ -415,6 +416,16 @@ router.get("/metrics", (_req, res) => {
   }
 });
 
+
+router.get("/overview", (_req, res) => {
+  try {
+    const overview = getAdminOverview();
+    sendSuccess(res, overview);
+  } catch (err) {
+    logger.error("Failed to compute admin overview", { error: formatError(err) });
+    sendError(res, 500, "Internal server error");
+  }
+});
 
 router.get("/jobs", (req, res) => {
   const status = typeof req.query.status === "string" ? req.query.status : undefined;

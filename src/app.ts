@@ -10,6 +10,8 @@ import clientErrorRoutes from "./routes/client-errors.js";
 import cspReportRoutes from "./routes/csp-report.js";
 import disputeRoutes from "./routes/disputes.js";
 import walletRoutes from "./routes/wallets.js";
+import arbiterRoutes from "./routes/arbiters.js";
+import arbiterProfileRoutes from "./routes/arbiter-profile.js";
 import { generalLimiter } from "./middleware/rateLimiter.js";
 import { legacyApiDeprecation } from "./middleware/api-version.js";
 import { readinessHandler } from "./readiness.js";
@@ -172,6 +174,8 @@ export function createApp(): express.Express {
   app.use("/api/v1/stats", statsRoutes);
   app.use("/api/v1/disputes", disputeRoutes);
   app.use("/api/v1/wallets", walletRoutes);
+  app.use("/api/v1/arbiters", arbiterRoutes);
+  app.use("/api/v1/arbiters", arbiterProfileRoutes);
   app.use("/api/jobs", jobRoutes);
   app.use("/api/admin", adminRoutes);
   app.use("/api/webhooks", webhookRoutes);
@@ -180,6 +184,8 @@ export function createApp(): express.Express {
   app.use("/api/stats", statsRoutes);
   app.use("/api/wallets", walletRoutes);
   app.use("/api/disputes", disputeRoutes);
+  app.use("/api/arbiters", arbiterRoutes);
+  app.use("/api/arbiters", arbiterProfileRoutes);
 
   // One-click unsubscribe link is emitted at the app root (#1044).
   app.use(unsubscribeRouter);

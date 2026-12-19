@@ -318,9 +318,27 @@ paths:
           schema:
             type: string
             enum: [open, closed]
+        - name: cursor
+          in: query
+          required: false
+          description: >
+            Opaque base64 cursor returned as `nextCursor` on the previous page,
+            encoding the last row's latest ledger and contract id (#1180).
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: >
+            Prefix search (3 to 56 characters) matching `contract_id` or any
+            participant address of the job (#1180).
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 56
       responses:
         '200':
-          description: List of jobs for wallet
+          description: List of jobs for wallet (includes `nextCursor`, null on the last page)
         '400':
           description: Invalid address or pagination parameters
           content:
@@ -1067,6 +1085,57 @@ paths:
         '500':
           description: Metrics could not be collected
 
+  /api/admin/overview:
+    get:
+      summary: Platform activity overview for the admin dashboard
+      description: >
+        Returns current job counts by state (`open`, `closed`, `disputed`) and a
+        30-day UTC daily series of jobs created and funded/released amounts per
+        token, cached for 5 minutes (#1174).
+      security:
+        - AdminApiKeyAuth: []
+      responses:
+        '200':
+          description: Activity overview snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      jobs:
+                        type: object
+                        properties:
+                          open: { type: integer }
+                          closed: { type: integer }
+                          disputed: { type: integer }
+                      days:
+                        type: array
+                        minItems: 30
+                        maxItems: 30
+                        items:
+                          type: object
+                          properties:
+                            date: { type: string }
+                            jobsCreated: { type: integer }
+                            funded:
+                              type: object
+                              additionalProperties: { type: string }
+                            released:
+                              type: object
+                              additionalProperties: { type: string }
+                      updatedAt:
+                        type: string
+                        format: date-time
+        '401':
+          description: Unauthorized (missing or invalid admin API key)
+        '500':
+          description: Overview could not be computed
+
   /api/admin/jobs:
     get:
       summary: List monitored jobs for the admin dashboard
@@ -1605,6 +1674,159 @@ paths:
                     type: boolean
                   stats:
                     type: object
+  /api/stats/overview:
+    get:
+      summary: Public platform activity overview
+      description: >
+        Public mirror of GET /api/admin/overview returning job counts by state
+        and the 30-day UTC daily volume series derived from public on-chain
+        events, cached for 5 minutes (#1174).
+      responses:
+        '200':
+          description: Activity overview snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+  /api/arbiters:
+    get:
+      summary: Arbiter directory with job and dispute counts
+      description: >
+        Lists indexed arbiters ordered by `disputesResolved` descending, then
+        `address` ascending, with cursor pagination (#1175). Rate limited.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `nextCursor` value from the previous page.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Paginated arbiter directory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      arbiters:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            address: { type: string }
+                            jobs: { type: integer }
+                            disputesRaised: { type: integer }
+                            disputesResolved: { type: integer }
+                            splits: { type: integer }
+                            lastActiveAt: { type: integer, nullable: true }
+                      nextCursor:
+                        type: string
+                        nullable: true
+        '400':
+          description: Invalid pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: Rate limit exceeded
+  /api/arbiters/{address}:
+    get:
+      summary: Arbiter dispute history and resolution outcomes
+      description: >
+        Returns an arbiter's dispute history newest first with cursor pagination
+        and resolution outcome summary counts. Unknown addresses return an empty
+        list rather than 404 (#1176).
+      parameters:
+        - name: address
+          in: path
+          required: true
+          description: Stellar account address (G... 56 chars)
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `nextCursor` value from the previous page.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Arbiter dispute history and summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      address: { type: string }
+                      summary:
+                        type: object
+                        properties:
+                          disputes: { type: integer }
+                          open: { type: integer }
+                          released: { type: integer }
+                          refunded: { type: integer }
+                          split: { type: integer }
+                          escalated: { type: integer }
+                      disputes:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            contractId: { type: string }
+                            milestoneIndex: { type: integer }
+                            raisedAt: { type: integer, nullable: true }
+                            resolvedAt: { type: integer, nullable: true }
+                            resolutionSeconds: { type: integer, nullable: true }
+                            outcome:
+                              type: string
+                              enum: [released, refunded, split]
+                              nullable: true
+                            evidenceCount: { type: integer }
+                            escalated: { type: boolean }
+                      nextCursor:
+                        type: string
+                        nullable: true
+        '400':
+          description: Invalid address or pagination parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: Rate limit exceeded
   /api/client-errors:
     post:
       summary: Report frontend error

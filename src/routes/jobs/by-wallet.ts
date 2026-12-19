@@ -53,14 +53,48 @@ router.get(
     // not offer directly, so nginx rate limits this path separately. See
     // escrow-frontend/nginx.conf, zone=api_public_read.
 
-    const { page, limit, role, state } = (req as RequestWithValidatedQuery)
+    const { page, limit, role, state, cursor, q } = (req as RequestWithValidatedQuery)
       .validatedQuery as ByWalletQuery;
 
-    logger.info("Fetching jobs by wallet", { address: maskAddress(address), page, limit, role, state });
-    logger.debug("Fetching jobs by wallet (full address)", { address, page, limit, role, state });
-    const result = await getJobsByWallet(address, page, limit, { role, state });
-    logger.info("Jobs lookup completed", { address: maskAddress(address), page, limit, role, state, total: result.total });
-    logger.debug("Jobs lookup completed (full address)", { address, page, limit, role, state, total: result.total });
+    logger.info("Fetching jobs by wallet", {
+      address: maskAddress(address),
+      page,
+      limit,
+      role,
+      state,
+      hasCursor: Boolean(cursor),
+      hasQuery: Boolean(q),
+    });
+    logger.debug("Fetching jobs by wallet (full address)", {
+      address,
+      page,
+      limit,
+      role,
+      state,
+      cursor,
+      q,
+    });
+    const result = await getJobsByWallet(address, page, limit, { role, state, cursor, q });
+    logger.info("Jobs lookup completed", {
+      address: maskAddress(address),
+      page,
+      limit,
+      role,
+      state,
+      hasCursor: Boolean(cursor),
+      hasQuery: Boolean(q),
+      total: result.total,
+    });
+    logger.debug("Jobs lookup completed (full address)", {
+      address,
+      page,
+      limit,
+      role,
+      state,
+      cursor,
+      q,
+      total: result.total,
+    });
     sendSuccess(res, result);
   },
 );
