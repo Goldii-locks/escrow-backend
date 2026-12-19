@@ -819,6 +819,30 @@ const MIGRATIONS: Migration[] = [
       rebuildPlatformStats(database);
     },
   },
+  {
+    version: 29,
+    description: "persist email deliveries for dedup and retry (#1142, #1143)",
+    up: `
+      CREATE TABLE IF NOT EXISTS email_deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subscription_id INTEGER NOT NULL,
+        event_id INTEGER NOT NULL,
+        contract_id TEXT NOT NULL,
+        notification_type TEXT NOT NULL,
+        milestone_index INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        next_attempt_at INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(subscription_id, event_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_deliveries_retry
+        ON email_deliveries (status, next_attempt_at);
+    `,
+  },
 ];
 
 /** A new random webhook signing secret: 32 bytes, hex-encoded (#1140). */

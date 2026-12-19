@@ -88,19 +88,20 @@ interface EmailJob {
 }
 
 /** Cap on the in-flight queue; excess jobs are dropped and counted. */
-const MAX_SEEN_KEYS = 10000;
-
 let queue: EmailJob[] = [];
-let seen = new Set<string>();
 let dropped = 0;
 let processing: Promise<void> = Promise.resolve();
 
 /** Reset the queue/dedup state (used by tests). */
 export function resetEmailDeliveryQueueForTests(): void {
   queue = [];
-  seen = new Set<string>();
   dropped = 0;
   processing = Promise.resolve();
+  try {
+    getDb().prepare("DELETE FROM email_deliveries").run();
+  } catch {
+    // DB may not be initialized in isolated unit tests.
+  }
 }
 
 /** Await every queued email send (used by tests). Never rejects. */
@@ -114,10 +115,22 @@ export function getDroppedEmailJobs(): number {
 }
 
 function enqueueJob(job: EmailJob): void {
-  const key = `${job.subscriptionId}:${job.eventId}`;
-  if (seen.has(key)) return;
-  seen.add(key);
-  if (seen.size > MAX_SEEN_KEYS) seen = new Set<string>();
+  const db = getDb();
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO email_deliveries
+        (subscription_id, event_id, contract_id, notification_type, milestone_index, status, attempts)
+       VALUES (?, ?, ?, ?, ?, 'pending', 0)`,
+    )
+    .run(
+      job.subscriptionId,
+      Number(job.eventId),
+      job.contractId,
+      job.type,
+      job.milestoneIndex ?? null,
+    );
+  // Persistent unique key (subscription_id, event_id) is the dedup source of truth (#1143).
+  if (result.changes === 0) return;
 
   if (queue.length >= config.emailDeliveryQueueMax) {
     dropped += 1;
