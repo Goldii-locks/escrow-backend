@@ -309,6 +309,34 @@ export function dispatchUnsubscribe(
     return { ok: false, status: 400, error, traceId };
   }
 
+  if (
+    typeof input.contract_id !== "string" ||
+    typeof input.webhook_url !== "string"
+  ) {
+    const error = "contract_id and webhook_url must be strings";
+    logger.debug("webhook_dispatcher unsubscribe response sent", {
+      traceId,
+      route,
+      status: 400,
+      success: false,
+      error,
+    });
+    return { ok: false, status: 400, error, traceId };
+  }
+
+  if (!isValidStellarContractId(input.contract_id)) {
+    const error = "Invalid contract_id";
+    logger.debug("webhook_dispatcher unsubscribe response sent", {
+      traceId,
+      route,
+      status: 400,
+      success: false,
+      error,
+      contractId: input.contract_id,
+    });
+    return { ok: false, status: 400, error, traceId };
+  }
+
   try {
     const removed = removeSubscription(input.contract_id, input.webhook_url);
     if (!removed) {

@@ -173,7 +173,7 @@ describe("webhook_dispatcher supertest validations (#521)", () => {
     const res = await request(app)
       .post("/api/webhooks/unsubscribe")
       .send({
-        contract_id: "CNONEXISTENT",
+        contract_id: CONTRACT_A,
         webhook_url: "https://example.com/hook",
       })
       .expect(404);
