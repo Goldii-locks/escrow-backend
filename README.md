@@ -155,6 +155,10 @@ Fetch a job draft saved by `create-job-draft` (#667).
 Execute read-only simulation queries against a Soroban contract.
 - **Auth**: None (Public)
 - **Rate Limit**: 30 requests / minute (`JOB_CONTRACT_RATE_MAX`)
+- **Body/Query**: `contractId` (required), `method` (required), `args` (optional, build-tx argument format)
+- **Allowed methods**: `get_escrow_state`, `is_emergency_paused`, `is_paused` (compat alias of `is_emergency_paused`), `get_whitelisted_tokens`, `get_platform_fee_allocation`, `get_reputation(address)`, `get_revision_count(u32)`
+- **Args**: only `get_reputation` (`[{ "type":"address", "value":"G..." }]`) and `get_revision_count` (`[{ "type":"u32", "value":0 }]`) accept arguments; other methods reject non-empty `args`.
+- **Response**: `{ success: true, data: { contractId, method, result } }` where `result` is the decoded contract return value (i128/u64 values are returned as strings).
 
 #### GET /api/jobs/whitelisted-tokens
 

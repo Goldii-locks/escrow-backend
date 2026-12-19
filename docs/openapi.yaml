@@ -173,6 +173,9 @@ components:
           type: string
           nullable: true
           description: Deliverable hash as lowercase hex; null when unset (all zeroes).
+        extensionSeconds:
+          type: integer
+          description: Seconds the client extended this milestone's auto-release deadline (0 when none).
 
     JobState:
       type: object
@@ -578,7 +581,12 @@ paths:
   /api/jobs/query:
     get:
       summary: Read-only contract state query
-      description: Simulates read-only methods on a contract.
+      description: >
+        Simulates an allowlisted read-only method on a contract. Allowed methods:
+        get_escrow_state, is_emergency_paused, is_paused (compat alias),
+        get_whitelisted_tokens, get_platform_fee_allocation,
+        get_reputation(address), get_revision_count(u32).
+        Methods with no parameters reject args; get_reputation/get_revision_count require typed args.
       parameters:
         - name: contractId
           in: query
@@ -593,11 +601,27 @@ paths:
       responses:
         '200':
           description: Query simulation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      contractId: { type: string }
+                      method: { type: string }
+                      result: {}
         '400':
-          description: Invalid contractId or method
+          description: Invalid contractId, method, or args
     post:
       summary: Read-only contract state query
-      description: Simulates read-only methods on a contract with body parameters.
+      description: >
+        Simulates an allowlisted read-only method on a contract. Allowed methods:
+        get_escrow_state, is_emergency_paused, is_paused (compat alias),
+        get_whitelisted_tokens, get_platform_fee_allocation,
+        get_reputation(address), get_revision_count(u32).
       requestBody:
         required: true
         content:
@@ -614,11 +638,24 @@ paths:
                   type: string
                 args:
                   type: array
+                  description: Optional build-tx-format args. Required for get_reputation (address) and get_revision_count (u32).
                   items:
                     type: object
       responses:
         '200':
           description: Query simulation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      contractId: { type: string }
+                      method: { type: string }
+                      result: {}
         '400':
           description: Invalid parameters
 

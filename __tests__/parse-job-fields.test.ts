@@ -71,12 +71,12 @@ describe("parseJobFromResult (#863)", () => {
         {
           index: 0, amount: "5000000", releasedAmount: "2000000",
           status: "PartiallyReleased", deliveredAt: 1700000000, funded: true,
-          specHash: "ab".repeat(32), deliverable: "00ff".repeat(16), dueAt: null,
+          specHash: "ab".repeat(32), deliverable: "00ff".repeat(16), dueAt: null, extensionSeconds: 0,
         },
         {
           index: 1, amount: "3000000", releasedAmount: "0",
           status: "Pending", deliveredAt: 0, funded: false,
-          specHash: null, deliverable: null, dueAt: null,
+          specHash: null, deliverable: null, dueAt: null, extensionSeconds: 0,
         },
       ],
     });
@@ -84,7 +84,7 @@ describe("parseJobFromResult (#863)", () => {
 });
 
 describe("parseJobFromResult validation (#1081)", () => {
-  const SHAPE_ERROR = "unexpected get_job retval shape";
+  const SHAPE_ERROR = "unexpected job state retval shape";
   const required = (): Record<string, xdr.ScVal> => ({
     arbiter: addr(ARBITER),
     client: addr(CLIENT),
@@ -143,7 +143,7 @@ describe("parseJobFromResult validation (#1081)", () => {
       milestones: [
         {
           index: 0, amount: "5", releasedAmount: null, status: "Pending",
-          deliveredAt: null, funded: null, specHash: null, deliverable: null, dueAt: null,
+          deliveredAt: null, funded: null, specHash: null, deliverable: null, dueAt: null, extensionSeconds: 0,
         },
       ],
     });
