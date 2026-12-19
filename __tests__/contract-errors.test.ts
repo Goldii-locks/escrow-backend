@@ -46,6 +46,81 @@ describe("contract-errors", () => {
         status: 403,
       });
     });
+
+    it("covers every escrow enum variant (1-57) (#1149)", () => {
+      // Pinned enum names from milestone-escrow Error (1..57).
+      const expected: Record<number, string> = {
+        1: "AlreadyInitialized",
+        2: "NotInitialized",
+        3: "AlreadyFunded",
+        4: "NotFunded",
+        5: "Unauthorized",
+        6: "InvalidMilestone",
+        7: "InvalidStatus",
+        8: "TokenNotWhitelisted",
+        9: "TokenAlreadyWhitelisted",
+        10: "InvalidAmount",
+        11: "DeadlineNotPassed",
+        12: "InvalidAddress",
+        13: "Paused",
+        14: "InvalidRatio",
+        15: "InvalidExtension",
+        16: "EscrowLocked",
+        17: "MultiSigNoSigners",
+        18: "MultiSigTooManySigners",
+        19: "MultiSigInvalidThreshold",
+        20: "MultiSigDuplicateSigner",
+        21: "MultiSigInvalidSigner",
+        22: "MultiSigThresholdNotMet",
+        23: "MultiSigActionExpired",
+        24: "MultiSigActionAlreadyExecuted",
+        25: "MultiSigEmptyBalance",
+        26: "TaxWithholdingInProgress",
+        27: "PlatformFeeAllocationInProgress",
+        28: "EmergencyPauseInProgress",
+        29: "EmergencyPauseAlreadyActive",
+        30: "NotPaused",
+        31: "InvalidAllocationWeights",
+        32: "EmptyBalance",
+        33: "TimeExtInProgress",
+        34: "PaymentStreamingInProgress",
+        35: "FeeTooHigh",
+        36: "ArithmeticOverflow",
+        37: "InsufficientBalance",
+        38: "InvalidDisputeTimeout",
+        39: "DisputeTimeoutNotReached",
+        40: "InvalidFundingMode",
+        41: "MaxRevisions",
+        42: "NothingToSweep",
+        43: "NotAccepted",
+        44: "InvalidParties",
+        45: "TooManyMilestones",
+        46: "EvidenceLimitReached",
+        47: "InvalidDuration",
+        48: "WhitelistFull",
+        49: "WhitelistMinimum",
+        50: "TooManyParties",
+        51: "MigrationRequired",
+        52: "AlreadyMigrated",
+        53: "MultiSigConfigPending",
+        54: "NoPendingMultiSigConfig",
+        55: "DisputePending",
+        56: "ReviewWindowClosed",
+        57: "InvalidDeadline",
+      };
+
+      for (let code = 1; code <= 57; code++) {
+        const err = getContractError(code, "escrow");
+        expect(err).toBeDefined();
+        expect(err?.name).toBe(expected[code]);
+        expect(err?.status).toBeGreaterThanOrEqual(400);
+        expect(err?.status).toBeLessThan(500);
+      }
+
+      expect(Object.keys(ESCROW_ERRORS).map(Number).sort((a, b) => a - b)).toEqual(
+        Object.keys(expected).map(Number).sort((a, b) => a - b)
+      );
+    });
   });
 
   describe("FACTORY_ERRORS mappings", () => {

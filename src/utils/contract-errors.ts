@@ -243,6 +243,61 @@ export const ESCROW_ERRORS: Record<number, ContractErrorDefinition> = {
     message: "Dispute evidence limit reached",
     status: 400,
   },
+  47: {
+    name: "InvalidDuration",
+    message: "Invalid duration specified",
+    status: 400,
+  },
+  48: {
+    name: "WhitelistFull",
+    message: "Token whitelist is full",
+    status: 400,
+  },
+  49: {
+    name: "WhitelistMinimum",
+    message: "Token whitelist minimum requirement not met",
+    status: 400,
+  },
+  50: {
+    name: "TooManyParties",
+    message: "Too many parties specified for escrow",
+    status: 400,
+  },
+  51: {
+    name: "MigrationRequired",
+    message: "Escrow migration is required before this operation",
+    status: 409,
+  },
+  52: {
+    name: "AlreadyMigrated",
+    message: "Escrow has already been migrated",
+    status: 409,
+  },
+  53: {
+    name: "MultiSigConfigPending",
+    message: "A multi-sig configuration change is already pending",
+    status: 409,
+  },
+  54: {
+    name: "NoPendingMultiSigConfig",
+    message: "No pending multi-sig configuration change exists",
+    status: 400,
+  },
+  55: {
+    name: "DisputePending",
+    message: "A dispute is already pending for this milestone",
+    status: 409,
+  },
+  56: {
+    name: "ReviewWindowClosed",
+    message: "The review window has closed",
+    status: 409,
+  },
+  57: {
+    name: "InvalidDeadline",
+    message: "Invalid deadline specified",
+    status: 400,
+  },
 };
 
 export const FACTORY_ERRORS: Record<number, ContractErrorDefinition> = {
