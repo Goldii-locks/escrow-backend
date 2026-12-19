@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
+import { setImmediate as setImmediatePromise } from "node:timers/promises";
 import {
   iterateEventsByContract,
   jobContractSecurityHeaders,
@@ -20,6 +21,33 @@ import {
 } from "../../utils/token-metadata.js";
 
 const router = Router();
+const CSV_YIELD_INTERVAL = 500;
+
+function waitForDrainOrClose(res: Response): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      res.off("drain", onDrain);
+      res.off("close", onClose);
+      res.off("error", onError);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+
+    res.once("drain", onDrain);
+    res.once("close", onClose);
+    res.once("error", onError);
+  });
+}
 
 function resolveJobToken(contractId: string): string | null {
   const row = getDb()
@@ -77,6 +105,18 @@ router.get(
   requireKnownContract(),
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
+    let clientDisconnected = false;
+    res.on("close", () => {
+      if (!res.writableEnded) clientDisconnected = true;
+    });
+
+    const write = async (chunk: string) => {
+      if (clientDisconnected) return;
+      if (!res.write(chunk) && !clientDisconnected) {
+        await waitForDrainOrClose(res);
+      }
+    };
+
     try {
       const token = resolveJobToken(contractId);
       let decimals = token ? getCachedTokenDecimals(token) : null;
@@ -88,6 +128,7 @@ router.get(
         }
       }
 
+      if (clientDisconnected) return;
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader(
         "Content-Disposition",
@@ -105,9 +146,12 @@ router.get(
         "to",
         "tx_hash",
       ]);
-      res.write(`${header}\n`);
+      await write(`${header}\n`);
+      if (clientDisconnected) return;
 
+      let rowCount = 0;
       for (const row of iterateEventsByContract(contractId)) {
+        if (clientDisconnected) break;
         let data: Record<string, unknown> = {};
         try {
           data = JSON.parse(row.data_json) as Record<string, unknown>;
@@ -138,9 +182,15 @@ router.get(
           extractParty(data, ["to", "recipient", "freelancer", "arbiter"]),
           txHash,
         ]);
-        res.write(`${line}\n`);
+        await write(`${line}\n`);
+        if (clientDisconnected) break;
+
+        if (++rowCount % CSV_YIELD_INTERVAL === 0) {
+          await setImmediatePromise();
+          if (clientDisconnected) break;
+        }
       }
-      res.end();
+      if (!clientDisconnected) res.end();
     } catch (err) {
       logger.error("Failed to export job history CSV", {
         contractId,
