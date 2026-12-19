@@ -88,12 +88,14 @@ async function handleReadOnlyQuery(req: Request, res: Response): Promise<void> {
       result: convertScValToNativeStrings(scValToNative(result.result.retval)),
     });
   } catch (err: unknown) {
+    const { status, message } = classifySimError(formatError(err));
     logger.error("Read-only contract query failed", {
       contractId,
       method,
       error: err instanceof Error ? err.message : String(err),
+      status,
     });
-    sendError(res, 500, "Internal server error");
+    sendError(res, status, status === 500 ? "Internal server error" : message);
   }
 }
 
@@ -219,10 +221,10 @@ router.get(
         const result = await server.simulateTransaction(tx);
 
         if ("error" in result) {
-          const { status } = classifySimError(String(result.error));
+          const { status, message } = classifySimError(String(result.error));
           if (status === 404) return null;
-          logger.error("Failed to fetch job", { contractId, error: String(result.error) });
-          throw new SimError(500, "Internal server error");
+          logger.error("Failed to fetch job", { contractId, error: String(result.error), status });
+          throw new SimError(status, message);
         }
 
         return parseJobFromResult(result, contractId);
@@ -256,10 +258,13 @@ router.get(
       });
       sendSuccess(res, job);
     } catch (err: unknown) {
-      if (!(err instanceof SimError)) {
-        logger.error("Failed to fetch job", { contractId, error: formatError(err) });
+      if (err instanceof SimError) {
+        sendError(res, err.status, err.message);
+        return;
       }
-      sendError(res, 500, "Internal server error");
+      const { status, message } = classifySimError(formatError(err));
+      logger.error("Failed to fetch job", { contractId, error: formatError(err) });
+      sendError(res, status, status === 500 ? "Internal server error" : message);
     }
   },
 );
