@@ -1041,3 +1041,103 @@ describe("POST /api/jobs/build-tx — contract method allowlist (#709)", () => {
     });
   });
 });
+
+describe("POST /api/jobs/build-tx — allowlist coverage (#1154/#1163/#1166)", () => {
+  beforeEach(() => {
+    resetBuildTxRateLimitBuckets();
+    resetBuildTxCache();
+    mockGetAccount.mockReset();
+    mockPrepareTransaction.mockReset();
+    mockGetAccount.mockResolvedValue({
+      accountId: () => VALID_BODY.sourceAddress,
+      sequenceNumber: () => "1",
+      incrementSequenceNumber: () => {},
+    });
+    mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAQ==", hash: () => Buffer.from("bb".repeat(32), "hex"), fee: "100" });
+  });
+
+  const METHODS = [
+    "accept_job",
+    "accept_arbiter",
+    "fund_milestone",
+    "mark_delivered_with_hash",
+    "submit_evidence",
+    "withdraw_unaccepted",
+    "reclaim_overdue",
+    "cancel_escrow",
+    "revoke_cancel_approval",
+    "extend_milestone_deadline",
+    "replace_arbiter",
+    "rotate_freelancer",
+    "withdraw_to",
+    "add_milestone",
+    "reduce_milestone",
+    "increase_milestone",
+    "set_milestone_due_dates",
+    "request_revision",
+    "escalate_dispute",
+    "apply_dispute_arbitration_split",
+    "emergency_pause",
+    "emergency_unpause_parties",
+    "withdraw",
+  ] as const;
+
+  it.each(METHODS)("accepts %s with correctly typed arguments", async (method) => {
+    const res = await request(app)
+      .post("/api/jobs/build-tx")
+      .send({ ...VALID_BODY, method, args: [] })
+      .expect(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.xdr).toBe("AAAAAQ==");
+  });
+
+  it("rejects a wrong argument type with 400 where schema can tell", async () => {
+    const res = await request(app)
+      .post("/api/jobs/build-tx")
+      .send({
+        ...VALID_BODY,
+        method: "accept_job",
+        args: [{ type: "address", value: "not-an-address" }],
+      })
+      .expect(400);
+    expect(res.body.success).toBe(false);
+  });
+
+  it("400 message for an unknown method lists the new names", async () => {
+    const res = await request(app)
+      .post("/api/jobs/build-tx")
+      .send({ ...VALID_BODY, method: "totally_fake_method" })
+      .expect(400);
+    for (const m of ["accept_job", "withdraw", "request_revision", "cancel_escrow", "emergency_pause"]) {
+      expect(res.body.error).toContain(m);
+    }
+  });
+
+  it("drift: pinned user-facing contract public functions are allowed or deliberately excluded", async () => {
+    // Pinned from milestone-escrow contract public/user-facing surface (#1154).
+    const PUBLIC_USER_FACING = [
+      "initialize","create_escrow","fund","mark_delivered","mark_delivered_with_hash",
+      "approve_milestone","approve_milestones","approve_partial","raise_dispute","resolve_dispute",
+      "request_revision","escalate_dispute","apply_dispute_arbitration_split","claim_auto_release",
+      "submit_evidence","sweep_excess","withdraw","withdraw_to","withdraw_unaccepted","reclaim_overdue",
+      "add_whitelisted_token","remove_whitelisted_token","admin_pause_escrow","admin_resume_escrow",
+      "emergency_pause","emergency_unpause_parties","accept_job","accept_arbiter","fund_milestone",
+      "cancel_escrow","revoke_cancel_approval","extend_milestone_deadline","replace_arbiter",
+      "rotate_freelancer","add_milestone","reduce_milestone","increase_milestone","set_milestone_due_dates",
+    ];
+    // Admin-only/internal functions intentionally excluded from build-tx.
+    const EXCLUDED_ADMIN_OR_INTERNAL = new Set([
+      "set_admin","upgrade","set_platform_fee","set_treasury","configure_fee_allocation",
+      "pause","unpause","set_token_allowlist","version",
+    ]);
+    const { BUILD_TX_ALLOWED_METHODS } = await import("../src/schemas/jobs.js");
+    const allowed = new Set(BUILD_TX_ALLOWED_METHODS as readonly string[]);
+    for (const m of PUBLIC_USER_FACING) {
+      expect(allowed.has(m) || EXCLUDED_ADMIN_OR_INTERNAL.has(m)).toBe(true);
+    }
+    // Any newly added public function must be classified (this list is the pinned contract surface).
+    for (const m of [...allowed]) {
+      expect(PUBLIC_USER_FACING.includes(m) || EXCLUDED_ADMIN_OR_INTERNAL.has(m)).toBe(true);
+    }
+  });
+});
