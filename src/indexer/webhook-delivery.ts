@@ -269,8 +269,8 @@ export async function deliverToUrl(
   // the name a second time, which a 0-TTL record could answer with a private
   // address (DNS rebinding, #862). The URL keeps its hostname, so the Host
   // header and TLS SNI/certificate checks still use the original name.
-  const dispatcher = targetCheck.address
-    ? createPinnedDispatcher(targetCheck.address)
+  const dispatcher = targetCheck.addresses
+    ? createPinnedDispatcher(targetCheck.addresses)
     : undefined;
 
   // Sign the exact bytes that are sent (#1140).
