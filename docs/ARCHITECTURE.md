@@ -102,6 +102,7 @@ Legend:
 | `src/routes/jobs/time-remaining.ts` | live | — |
 | `src/routes/jobs/tx-status.ts` | live | — |
 | `src/routes/jobs/whitelist.ts` | live | — |
+| `src/routes/metrics.ts` | live | — |
 | `src/routes/notifications.ts` | live | — |
 | `src/routes/stats.ts` | live | — |
 | `src/routes/tokens.ts` | live | — |

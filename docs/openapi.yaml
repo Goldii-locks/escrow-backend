@@ -254,6 +254,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
 
+  /metrics:
+    get:
+      summary: Indexer gauges in Prometheus text format
+      description: >
+        Unauthenticated. Serves the indexer gauges (last indexed ledger, total
+        events, active contracts, webhook subscriptions and events per type) in
+        the Prometheus text exposition format for scraping.
+      responses:
+        '200':
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+
   /ready:
     get:
       summary: Readiness probe
