@@ -91,6 +91,21 @@ export function maskAddress(address: string | undefined | null): string {
   return `${address.slice(0, 4)}\u2026${address.slice(-4)}`;
 }
 
+/**
+ * Mask an email address for logs: keep the first local-part character and
+ * the full domain, e.g. `client@example.com` -> `c***@example.com` (#1123).
+ *
+ * A failed send logs one line per message, so without this a mail outage
+ * would otherwise write every recipient's full address (and, via the
+ * subject, the contract/milestone) straight into the container log driver.
+ */
+export function maskEmail(email: string | undefined | null): string {
+  if (!email) return email ?? "";
+  const at = email.indexOf("@");
+  if (at <= 0) return "***";
+  return `${email.slice(0, 1)}***${email.slice(at)}`;
+}
+
 /** Stand-in for a URL that cannot be parsed, and so cannot be safely trimmed. */
 const INVALID_URL_PLACEHOLDER = "[invalid-url]";
 

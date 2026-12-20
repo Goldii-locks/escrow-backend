@@ -67,7 +67,7 @@ const COPY: Record<NotificationEventType, NotificationCopy> = {
 };
 
 /** Escape the small set of characters that matter inside HTML text nodes. */
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

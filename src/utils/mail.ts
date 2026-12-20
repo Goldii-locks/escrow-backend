@@ -1,6 +1,7 @@
 import type { Transporter } from "nodemailer";
 import { config } from "../config.js";
 import logger from "./logger.js";
+import { maskEmail } from "./log-redaction.js";
 
 // ---------------------------------------------------------------------------
 // Mail transport (#1044)
@@ -18,6 +19,13 @@ export interface MailMessage {
   subject: string;
   text: string;
   html: string;
+  /**
+   * Extra headers, e.g. `List-Unsubscribe`/`List-Unsubscribe-Post` (#1122).
+   * Omitted entirely for one-time messages (confirmation emails) that must
+   * not advertise a one-click unsubscribe for a subscription that isn't
+   * active yet.
+   */
+  headers?: Record<string, string>;
 }
 
 export interface MailTransport {
@@ -65,6 +73,7 @@ function createSmtpTransport(): MailTransport {
         subject: message.subject,
         text: message.text,
         html: message.html,
+        ...(message.headers && { headers: message.headers }),
       });
     },
   };
@@ -90,7 +99,7 @@ export async function sendMail(message: MailMessage): Promise<boolean> {
     return true;
   } catch (err) {
     logger.warn("Failed to send email notification", {
-      to: message.to,
+      to: maskEmail(message.to),
       subject: message.subject,
       error: err instanceof Error ? err.message : String(err),
     });

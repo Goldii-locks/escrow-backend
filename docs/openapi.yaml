@@ -2361,6 +2361,31 @@ paths:
 
   /api/notifications/email/confirm:
     get:
+      summary: Render a confirm-subscription page
+      description: >
+        Looks up the token and renders a minimal HTML page with a "Confirm
+        subscription" form; it does not change any state (#1121). Mail
+        gateways and antivirus products routinely pre-fetch every link in an
+        incoming message, so a GET that confirmed the subscription directly
+        let that automated pre-fetch complete it instead of the recipient.
+        A corresponding frontend page is not part of this repo — any client
+        that renders its own confirmation UI should read via this endpoint
+        (treating 200 as "token valid") and then call the POST below to
+        actually confirm.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Token is valid; HTML confirmation page (no state change)
+        '400':
+          description: Missing token, or invalid/expired token
+        '503':
+          description: Email notifications are not enabled
+    post:
       summary: Confirm an email notification subscription
       description: Completes the double opt-in using the token from the confirmation email.
       parameters:
@@ -2379,10 +2404,36 @@ paths:
 
   /api/notifications/email/unsubscribe:
     get:
+      summary: Render an unsubscribe page
+      description: >
+        Looks up the token and renders a minimal HTML page with an
+        "Unsubscribe" form; it does not remove the subscription (#1121), for
+        the same link-scanner-pre-fetch reason as the confirm endpoint above.
+        Also served at the legacy root path `/unsubscribe` for emails already
+        sent.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Token is valid; HTML unsubscribe page (no state change)
+        '400':
+          description: Missing token
+        '404':
+          description: Subscription not found
+        '503':
+          description: Email notifications are not enabled
+    post:
       summary: One-click unsubscribe from email notifications
       description: >
         Deletes the email subscription identified by the unsubscribe token.
-        Also served at the legacy root path `/unsubscribe` for emails already sent.
+        This is the exact URL carried in the `List-Unsubscribe` header
+        (RFC 8058, #1122), so it accepts a bare POST with no body — the form
+        on the GET page above submits the same way. Also served at the
+        legacy root path `/unsubscribe` for emails already sent.
       parameters:
         - name: token
           in: query
@@ -2401,8 +2452,26 @@ paths:
 
   /unsubscribe:
     get:
+      summary: Render an unsubscribe page
+      description: Legacy root alias of the endpoint above; see its description for the GET/POST split.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Token is valid; HTML unsubscribe page (no state change)
+        '400':
+          description: Missing token
+        '404':
+          description: Subscription not found
+        '503':
+          description: Email notifications are not enabled
+    post:
       summary: One-click unsubscribe from email notifications
-      description: Deletes the email subscription identified by the unsubscribe token.
+      description: Legacy root alias of the endpoint above; the RFC 8058 one-click POST target.
       parameters:
         - name: token
           in: query
