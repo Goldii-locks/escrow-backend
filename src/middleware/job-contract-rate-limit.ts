@@ -9,6 +9,14 @@ export interface RouteLimiterOptions {
   defaultMax: number;
   defaultWindowMs: number;
   maxKeys?: number;
+  /** Override the `${envPrefix}_MAX` env lookup, e.g. to share an existing config getter. */
+  resolveMax?: () => number;
+  /** Override the `${envPrefix}_WINDOW_MS` env lookup, e.g. to share an existing config getter. */
+  resolveWindowMs?: () => number;
+  /** Bucket key extractor. Defaults to the caller's IP. */
+  keyFn?: (req: Request) => string;
+  /** Called right before a request is rejected with 429 (e.g. to log it). */
+  onLimited?: (req: Request) => void;
 }
 
 const DEFAULT_MAX_KEYS = 10_000;
@@ -23,7 +31,12 @@ export type RouteLimiterMiddleware = ((req: Request, res: Response, next: NextFu
 export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMiddleware {
   const { envPrefix, defaultMax, defaultWindowMs } = options;
   const maxKeys = options.maxKeys ?? DEFAULT_MAX_KEYS;
-  registerRouteRateLimitEnv(envPrefix, defaultMax, defaultWindowMs);
+  // Skip registering the env-based `${envPrefix}_*` pair when the caller
+  // supplies its own resolvers (e.g. to share an existing config getter):
+  // registering it anyway would validate env vars nothing ever reads.
+  if (!options.resolveMax || !options.resolveWindowMs) {
+    registerRouteRateLimitEnv(envPrefix, defaultMax, defaultWindowMs);
+  }
   const buckets = new Map<string, RateBucket>();
   let sweepTimer: NodeJS.Timeout | null = null;
 
@@ -52,16 +65,20 @@ export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMidd
     }
   }
 
-  const resolveWindowMs = (): number => readIntEnv(`${envPrefix}_WINDOW_MS`, defaultWindowMs, 1);
+  const resolveWindowMs =
+    options.resolveWindowMs ?? ((): number => readIntEnv(`${envPrefix}_WINDOW_MS`, defaultWindowMs, 1));
 
-  const resolveMaxRequests = (): number => readIntEnv(`${envPrefix}_MAX`, defaultMax, 1);
+  const resolveMaxRequests =
+    options.resolveMax ?? ((): number => readIntEnv(`${envPrefix}_MAX`, defaultMax, 1));
+
+  const keyFn = options.keyFn ?? ((req: Request): string => req.ip || req.socket?.remoteAddress || "unknown");
 
   const middleware = (req: Request, res: Response, next: NextFunction): void => {
     const windowMs = resolveWindowMs();
     const maxRequests = resolveMaxRequests();
     ensureSweepTimer(windowMs);
 
-    const key = req.ip || req.socket?.remoteAddress || "unknown";
+    const key = keyFn(req);
     const now = Date.now();
     let bucket = buckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
@@ -77,6 +94,7 @@ export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMidd
     res.setHeader("X-RateLimit-Reset", String(Math.ceil(bucket.resetAt / 1000)));
 
     if (bucket.count > maxRequests) {
+      options.onLimited?.(req);
       res.status(429).json({ success: false, error: "Too many requests, please try again later" });
       return;
     }

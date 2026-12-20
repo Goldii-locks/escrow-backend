@@ -191,12 +191,25 @@ async function processPendingEmailDeliveries(): Promise<void> {
     }
 
     try {
+      const unsubscribeUrl = buildUnsubscribeUrl(row.unsubscribe_token);
       const { subject, text, html } = renderNotificationEmail(row.notification_type, {
         contractId: row.contract_id,
         milestoneIndex: row.milestone_index ?? undefined,
-        unsubscribeUrl: buildUnsubscribeUrl(row.unsubscribe_token),
+        unsubscribeUrl,
       });
-      const ok = await sendMail({ to: row.email, subject, text, html });
+      // #1122: every recurring notification (not the one-time confirmation
+      // email) advertises RFC 8058 one-click unsubscribe so mail clients can
+      // offer their native control instead of recipients hitting "report spam".
+      const ok = await sendMail({
+        to: row.email,
+        subject,
+        text,
+        html,
+        headers: {
+          "List-Unsubscribe": `<${unsubscribeUrl}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        },
+      });
       if (ok) {
         db.prepare(
           `UPDATE email_deliveries

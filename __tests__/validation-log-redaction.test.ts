@@ -38,7 +38,7 @@ const {
   resetClaimAutoReleaseRateLimitBuckets,
   resetWhitelistUpdateRateLimitBuckets,
 } = await import("../src/middleware/job-contract-rate-limit.js");
-const { describeRejectedBody, xdrLogMeta } = await import("../src/utils/log-redaction.js");
+const { describeRejectedBody, xdrLogMeta, maskEmail } = await import("../src/utils/log-redaction.js");
 
 const app = express();
 app.use(express.json());
@@ -170,5 +170,13 @@ describe("log-redaction helpers", () => {
     expect(meta.xdrSha256Prefix).toHaveLength(12);
     expect(JSON.stringify(meta)).not.toContain(SIGNED_XDR);
     expect(xdrLogMeta(42)).toEqual({});
+  });
+
+  it("masks an email address, keeping the first local-part character and the domain (#1123)", () => {
+    expect(maskEmail("client@example.com")).toBe("c***@example.com");
+    expect(maskEmail("a@b.com")).toBe("a***@b.com");
+    expect(maskEmail(undefined)).toBe("");
+    expect(maskEmail(null)).toBe("");
+    expect(maskEmail("not-an-email")).toBe("***");
   });
 });

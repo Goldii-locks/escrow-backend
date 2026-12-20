@@ -4157,6 +4157,15 @@ export function confirmEmailSubscription(
   return tx();
 }
 
+/** Read-only lookup by unsubscribe token, for rendering a confirm-before-acting page. */
+export function getEmailSubscriptionByUnsubscribeToken(
+  token: string,
+): EmailSubscription | undefined {
+  return getDb()
+    .prepare("SELECT * FROM email_subscriptions WHERE unsubscribe_token = ?")
+    .get(token) as EmailSubscription | undefined;
+}
+
 /** One-click unsubscribe: delete the row matching the token. */
 export function removeEmailSubscriptionByUnsubscribeToken(token: string): boolean {
   const result = getDb()

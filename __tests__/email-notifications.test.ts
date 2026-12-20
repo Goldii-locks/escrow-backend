@@ -151,6 +151,9 @@ describe("POST /api/notifications/email – double opt-in (#1044)", () => {
     expect(row?.event_types).toBe(JSON.stringify(["delivered", "approved"]));
     // The confirmation email also offers an immediate opt-out link.
     expect(sent[0].text).toContain("/unsubscribe?token=");
+    // #1122: the one-time confirmation message is not a recurring
+    // notification, so it must not advertise one-click unsubscribe.
+    expect(sent[0].headers).toBeUndefined();
   });
 
   it("suppresses notifications until the subscription is confirmed", async () => {
@@ -164,12 +167,28 @@ describe("POST /api/notifications/email – double opt-in (#1044)", () => {
     expect(fakeTransport.send).not.toHaveBeenCalled();
   });
 
-  it("activates the subscription via the confirmation link", async () => {
+  it("renders a confirm page on GET without activating the subscription (#1121)", async () => {
+    await request(app).post("/api/notifications/email").send(body).expect(200);
+    const token = extractToken(sent[0].text, "confirm");
+
+    const getRes = await request(app)
+      .get("/api/notifications/email/confirm")
+      .query({ token })
+      .expect(200);
+    expect(getRes.type).toBe("text/html");
+    expect(getRes.text).toContain("<form");
+
+    // A bare GET (e.g. a mail-gateway link scanner pre-fetching the URL)
+    // must not have confirmed the subscription.
+    expect(getConfirmedEmailSubscriptionsForContract(CONTRACT_A)).toHaveLength(0);
+  });
+
+  it("activates the subscription via POST to the confirmation link (#1121)", async () => {
     await request(app).post("/api/notifications/email").send(body).expect(200);
     const token = extractToken(sent[0].text, "confirm");
 
     const res = await request(app)
-      .get("/api/notifications/email/confirm")
+      .post("/api/notifications/email/confirm")
       .query({ token })
       .expect(200);
 
@@ -180,12 +199,18 @@ describe("POST /api/notifications/email – double opt-in (#1044)", () => {
     expect(row.email).toBe("client@example.com");
   });
 
-  it("rejects an unknown confirmation token with 400", async () => {
-    const res = await request(app)
+  it("rejects an unknown confirmation token with 400 on GET and POST", async () => {
+    const getRes = await request(app)
       .get("/api/notifications/email/confirm")
       .query({ token: "deadbeef" })
       .expect(400);
-    expect(res.body.success).toBe(false);
+    expect(getRes.body.success).toBe(false);
+
+    const postRes = await request(app)
+      .post("/api/notifications/email/confirm")
+      .query({ token: "deadbeef" })
+      .expect(400);
+    expect(postRes.body.success).toBe(false);
   });
 
   it("rejects invalid payloads with 400", async () => {
@@ -258,27 +283,46 @@ describe("rate limits & caps (#1044)", () => {
   });
 });
 
-describe("GET /unsubscribe – one-click opt-out (#1044)", () => {
-  it("deactivates the subscription for a valid token", async () => {
+describe("GET/POST /unsubscribe – one-click opt-out (#1044, #1121, #1122)", () => {
+  it("renders an unsubscribe page on GET without removing the subscription (#1121)", async () => {
+    await request(app)
+      .post("/api/notifications/email")
+      .send({ contract_id: CONTRACT_A, email: "stay@example.com" })
+      .expect(200);
+    const token = extractToken(sent[0].text, "unsubscribe");
+
+    const getRes = await request(app).get("/unsubscribe").query({ token }).expect(200);
+    expect(getRes.type).toBe("text/html");
+    expect(getRes.text).toContain("<form");
+
+    // A bare GET (link-scanner pre-fetch) must not have unsubscribed anyone.
+    const confirmToken = extractToken(sent[0].text, "confirm");
+    await request(app).post("/api/notifications/email/confirm").query({ token: confirmToken }).expect(200);
+    expect(getConfirmedEmailSubscriptionsForContract(CONTRACT_A)).toHaveLength(1);
+  });
+
+  it("deactivates the subscription via POST, including a bare RFC 8058 one-click POST (#1122)", async () => {
     await request(app)
       .post("/api/notifications/email")
       .send({ contract_id: CONTRACT_A, email: "bye@example.com" })
       .expect(200);
     const token = extractToken(sent[0].text, "unsubscribe");
 
-    const res = await request(app)
-      .get("/unsubscribe")
-      .query({ token })
-      .expect(200);
+    // No body required, matching the one-click POST a mail client sends.
+    const res = await request(app).post("/unsubscribe").query({ token }).expect(200);
     expect(res.body.success).toBe(true);
 
+    await request(app).post("/unsubscribe").query({ token }).expect(404);
     await request(app).get("/unsubscribe").query({ token }).expect(404);
     expect(getConfirmedEmailSubscriptionsForContract(CONTRACT_A)).toHaveLength(0);
   });
 
-  it("rejects a missing token with 400", async () => {
-    const res = await request(app).get("/unsubscribe").expect(400);
-    expect(res.body.success).toBe(false);
+  it("rejects a missing token with 400 on GET and POST", async () => {
+    const getRes = await request(app).get("/unsubscribe").expect(400);
+    expect(getRes.body.success).toBe(false);
+
+    const postRes = await request(app).post("/unsubscribe").expect(400);
+    expect(postRes.body.success).toBe(false);
   });
 });
 
@@ -304,6 +348,10 @@ describe("delivery pipeline (#1044)", () => {
     // Every notification email carries the one-click unsubscribe link.
     expect(sent[0].html).toContain("/unsubscribe?token=");
     expect(sent[0].text).toContain("/unsubscribe?token=");
+    // #1122: ...and the RFC 8058 headers so mail clients can offer a native
+    // one-click unsubscribe control instead of a "report spam" button.
+    expect(sent[0].headers?.["List-Unsubscribe"]).toMatch(/^<.*\/unsubscribe\?token=.*>$/);
+    expect(sent[0].headers?.["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
   });
 
   it("ignores subscribers who did not opt into the event type", async () => {
@@ -363,7 +411,12 @@ describe("feature disablement (#1044)", () => {
       .get("/api/notifications/email/confirm")
       .query({ token: "abc" })
       .expect(503);
+    await request(app)
+      .post("/api/notifications/email/confirm")
+      .query({ token: "abc" })
+      .expect(503);
     await request(app).get("/unsubscribe").query({ token: "abc" }).expect(503);
+    await request(app).post("/unsubscribe").query({ token: "abc" }).expect(503);
     expect(fakeTransport.send).not.toHaveBeenCalled();
   });
 });

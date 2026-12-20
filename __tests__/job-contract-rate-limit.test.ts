@@ -73,4 +73,70 @@ describe("makeRouteLimiter eviction", () => {
     expect(limiter.buckets.size).toBe(0);
     limiter.reset();
   });
+
+  it("evicts the oldest bucket once a small maxKeys cap is exceeded (#1120)", () => {
+    const limiter = makeRouteLimiter({
+      envPrefix: "CAP_TEST_RATE",
+      defaultMax: 100,
+      defaultWindowMs: 60000,
+      maxKeys: 3,
+    });
+
+    const createMockRes = (): Response =>
+      ({
+        setHeader: jest.fn(),
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      } as unknown as Response);
+    const next: NextFunction = jest.fn();
+
+    for (const ip of ["1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"]) {
+      limiter({ ip } as Request, createMockRes(), next);
+    }
+
+    // Capped at 3 even though 4 distinct keys were seen; the oldest (1.1.1.1)
+    // was evicted to make room for the newest.
+    expect(limiter.buckets.size).toBe(3);
+    expect(limiter.buckets.has("1.1.1.1")).toBe(false);
+    expect(limiter.buckets.has("4.4.4.4")).toBe(true);
+
+    limiter.reset();
+  });
+
+  it("supports a custom keyFn, resolveMax/resolveWindowMs and onLimited (#1120)", () => {
+    const onLimited = jest.fn();
+    const limiter = makeRouteLimiter({
+      envPrefix: "UNUSED_PREFIX",
+      defaultMax: 999,
+      defaultWindowMs: 999,
+      resolveMax: () => 1,
+      resolveWindowMs: () => 60000,
+      keyFn: (req) => (req.body as { email?: string })?.email ?? "unknown",
+      onLimited,
+    });
+
+    const createMockRes = (): Response =>
+      ({
+        setHeader: jest.fn(),
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      } as unknown as Response);
+    const next: NextFunction = jest.fn();
+
+    const req = { ip: "9.9.9.9", body: { email: "a@example.com" } } as Request;
+    limiter(req, createMockRes(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(onLimited).not.toHaveBeenCalled();
+
+    // Same email, different IP: the custom keyFn means this still counts
+    // against the same bucket and is rejected on the resolveMax(1) ceiling.
+    const secondReq = { ip: "8.8.8.8", body: { email: "a@example.com" } } as Request;
+    const res = createMockRes();
+    limiter(secondReq, res, next);
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(onLimited).toHaveBeenCalledTimes(1);
+    expect(onLimited).toHaveBeenCalledWith(secondReq);
+
+    limiter.reset();
+  });
 });
