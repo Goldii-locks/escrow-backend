@@ -39,6 +39,10 @@ export function requestLogger(
       ...(legacyReq.isLegacyApi
         ? { isLegacyApi: true, legacyRequestCount: legacyReq.legacyRequestCount }
         : {}),
+      // Read routes that dedupe via cachedSingleFlight/getCachedJobState set
+      // this instead of logging their own extra info line per cache hit/miss
+      // (#1132).
+      ...(res.locals?.cacheSource ? { cacheSource: res.locals.cacheSource as string } : {}),
     };
     if (aborted) {
       logger.warn("HTTP request", { ...fields, aborted: true });

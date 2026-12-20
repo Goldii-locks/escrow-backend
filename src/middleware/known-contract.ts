@@ -51,7 +51,7 @@ export function resetKnownContractCache(): void {
  */
 function isKnownContract(contractId: string): boolean {
   if (contractId === config.contractId) return true;
-  const factoryId = process.env.FACTORY_CONTRACT_ID;
+  const factoryId = config.factoryContractId;
   if (factoryId && contractId === factoryId) return true;
 
   const cached = knownContractCache.get<boolean>(contractId);

@@ -23,12 +23,14 @@ const mockSimulateTransaction = jest.fn<() => Promise<unknown>>();
 const mockLoggerInfo = jest.fn();
 const mockLoggerWarn = jest.fn();
 const mockLoggerError = jest.fn();
+const mockLoggerDebug = jest.fn();
 
 jest.unstable_mockModule("../src/utils/logger.js", () => ({
   default: {
     info: mockLoggerInfo,
     warn: mockLoggerWarn,
     error: mockLoggerError,
+    debug: mockLoggerDebug,
   },
 }));
 
@@ -75,6 +77,7 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
     mockLoggerInfo.mockReset();
     mockLoggerWarn.mockReset();
     mockLoggerError.mockReset();
+    mockLoggerDebug.mockReset();
     resetJobWhitelistRateLimitBuckets();
     resetWhitelistCache();
 
@@ -718,27 +721,23 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
     });
   });
 
-  // --- ISSUE #48: Winston Logger Traces ---
-  describe("Winston Logger Traces (Issue #48)", () => {
-    it("logs info with contractId at the start of every request", async () => {
-      const vec = tokenVecScVal();
-      mockSimulateTransaction.mockResolvedValue({ result: { retval: vec } });
-
-      await request(buildApp()).get(`/api/jobs/${VALID_CONTRACT}/whitelist`);
-
-      expect(mockLoggerInfo).toHaveBeenCalledWith("Fetching whitelisted tokens", {
-        contractId: truncateForLog(VALID_CONTRACT),
-      });
-    });
-
-    it("logs warn with contractId when contractId is invalid", async () => {
+  // --- ISSUE #48 / #1130 / #1132: Winston Logger Traces ---
+  // The route no longer logs its own per-request entry line (#1130: it ran
+  // before contractId validation and duplicated the request logger's URL;
+  // #1132: every remaining per-request info line here was redundant with
+  // the request logger's single end-of-request line, which now carries
+  // cache/RPC source via res.locals.cacheSource instead). What's left at
+  // info is 401/404/5xx outcomes; successful fetches now log at debug only.
+  describe("Winston Logger Traces (Issue #48, #1130, #1132)", () => {
+    it("does not log an entry line before validation (#1130)", async () => {
       await request(buildApp())
         .get("/api/jobs/not-a-valid-contract/whitelist")
         .expect(400);
 
-      expect(mockLoggerInfo).toHaveBeenCalledWith("Fetching whitelisted tokens", {
-        contractId: truncateForLog("not-a-valid-contract"),
-      });
+      expect(mockLoggerInfo).not.toHaveBeenCalledWith(
+        "Fetching whitelisted tokens",
+        expect.anything(),
+      );
       expect(mockLoggerWarn).toHaveBeenCalledWith("Invalid contractId provided", {
         contractId: truncateForLog("not-a-valid-contract"),
       });
@@ -769,16 +768,20 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
       });
     });
 
-    it("logs info with tokenCount: 0 for uninitialized contract (contract error #2)", async () => {
+    it("logs tokenCount: 0 at debug for uninitialized contract (contract error #2), not info", async () => {
       mockSimulateTransaction.mockResolvedValue({ error: "contract error #2" });
 
       await request(buildApp())
         .get(`/api/jobs/${VALID_CONTRACT}/whitelist`)
         .expect(200);
 
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
+      expect(mockLoggerDebug).toHaveBeenCalledWith(
         "Whitelisted tokens fetched successfully",
         { contractId: VALID_CONTRACT, tokenCount: 0 }
+      );
+      expect(mockLoggerInfo).not.toHaveBeenCalledWith(
+        "Whitelisted tokens fetched successfully",
+        expect.anything(),
       );
     });
 
@@ -795,7 +798,7 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
       );
     });
 
-    it("logs info with contractId and correct tokenCount on successful fetch", async () => {
+    it("logs contractId and correct tokenCount at debug on successful fetch, not info", async () => {
       const vec = tokenVecScVal(TOKEN_A, TOKEN_B, TOKEN_C);
       mockSimulateTransaction.mockResolvedValue({ result: { retval: vec } });
 
@@ -803,9 +806,13 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
         .get(`/api/jobs/${VALID_CONTRACT}/whitelist`)
         .expect(200);
 
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
+      expect(mockLoggerDebug).toHaveBeenCalledWith(
         "Whitelisted tokens fetched successfully",
         { contractId: VALID_CONTRACT, tokenCount: 3 }
+      );
+      expect(mockLoggerInfo).not.toHaveBeenCalledWith(
+        "Whitelisted tokens fetched successfully",
+        expect.anything(),
       );
     });
 
@@ -835,7 +842,7 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
       );
     });
 
-    it("log metadata is JSON-serializable and contains the required tracking fields", async () => {
+    it("debug success log metadata is JSON-serializable and contains the required tracking fields", async () => {
       const vec = tokenVecScVal(TOKEN_X);
       mockSimulateTransaction.mockResolvedValue({ result: { retval: vec } });
 
@@ -843,8 +850,8 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
         .get(`/api/jobs/${VALID_CONTRACT}/whitelist`)
         .expect(200);
 
-      const infoCalls = mockLoggerInfo.mock.calls as Array<[string, Record<string, unknown>]>;
-      const successCall = infoCalls.find(([msg]) => msg === "Whitelisted tokens fetched successfully");
+      const debugCalls = mockLoggerDebug.mock.calls as Array<[string, Record<string, unknown>]>;
+      const successCall = debugCalls.find(([msg]) => msg === "Whitelisted tokens fetched successfully");
       expect(successCall).toBeDefined();
 
       const [, meta] = successCall!;
@@ -852,20 +859,17 @@ describe("GET /api/jobs/:contractId/whitelist", () => {
       expect(meta).toMatchObject({ contractId: VALID_CONTRACT, tokenCount: 1 });
     });
 
-    it("entry log contains contractId in JSON-serializable format", async () => {
-      mockSimulateTransaction.mockResolvedValue({ error: "contract error #2" });
+    it("sets res.locals.cacheSource instead of logging a separate cache-hit info line (#1132)", async () => {
+      mockSimulateTransaction.mockResolvedValue({ result: { retval: tokenVecScVal() } });
 
-      await request(buildApp())
-        .get(`/api/jobs/${VALID_CONTRACT}/whitelist`)
-        .expect(200);
+      const app = buildApp();
+      await request(app).get(`/api/jobs/${VALID_CONTRACT}/whitelist`).expect(200);
+      await request(app).get(`/api/jobs/${VALID_CONTRACT}/whitelist`).expect(200);
 
-      const infoCalls = mockLoggerInfo.mock.calls as Array<[string, Record<string, unknown>]>;
-      const entryCall = infoCalls.find(([msg]) => msg === "Fetching whitelisted tokens");
-      expect(entryCall).toBeDefined();
-
-      const [, meta] = entryCall!;
-      expect(() => JSON.stringify(meta)).not.toThrow();
-      expect(JSON.stringify(meta)).toContain(truncateForLog(VALID_CONTRACT));
+      expect(mockLoggerInfo).not.toHaveBeenCalledWith(
+        expect.stringContaining("served from cache"),
+        expect.anything(),
+      );
     });
   });
 

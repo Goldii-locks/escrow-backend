@@ -3397,7 +3397,7 @@ export function resetAdminOverviewCache(): void {
  */
 export function buildAdminOverviewQueries(
   now: Date | number = Date.now(),
-  factoryId: string | null = process.env.FACTORY_CONTRACT_ID || null,
+  factoryId: string | null = config.factoryContractId ?? null,
 ): {
   windowStartSec: number;
   windowEndSec: number;
@@ -3647,7 +3647,7 @@ export function getAdminJobs(
   const limit = Math.max(1, Math.min(100, options.limit ?? 20));
   const cursorRaw = options.cursor ? Number(options.cursor) : NaN;
   const cursorId = Number.isFinite(cursorRaw) && cursorRaw >= 0 ? cursorRaw : null;
-  const factoryId = process.env.FACTORY_CONTRACT_ID || null;
+  const factoryId = config.factoryContractId ?? null;
   const status = options.status ?? null;
   const terminalList = TERMINAL_JOB_EVENT_TYPES.map((t) => `'${t}'`).join(",");
 

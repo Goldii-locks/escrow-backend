@@ -70,10 +70,11 @@ router.get(
         inFlight: inFlightTimeRemainingRequests,
         key: cacheKey,
         log: (source) => {
-          if (source === "cache") {
-            logger.info("Time remaining served from cache", { contractId, index });
-          } else if (source === "in-flight") {
-            logger.info("Time remaining served from in-flight cache", { contractId, index });
+          // The request logger's single end-of-request line already carries
+          // this via res.locals.cacheSource (#1132).
+          res.locals.cacheSource = source;
+          if (source !== "rpc") {
+            logger.debug("Time remaining served from cache", { contractId, index, source });
           }
         },
         produce: async () => {

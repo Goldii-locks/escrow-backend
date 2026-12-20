@@ -194,6 +194,43 @@ describe("SIMULATION_SOURCE validation (#1080)", () => {
   });
 });
 
+describe("FACTORY_CONTRACT_ID validation (#1131)", () => {
+  const OLD_ENV = { ...process.env };
+  const VALID_FACTORY = "CARZQMYKDGA4TTIE2XBDJ42EX27VYLLJGGG4WGUIXXWIVHPDTX3UCLJA";
+
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+  });
+
+  it("returns undefined, and does not throw, when unset or empty", () => {
+    delete process.env.FACTORY_CONTRACT_ID;
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.factoryContractId).toBeUndefined();
+
+    process.env.FACTORY_CONTRACT_ID = "";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.factoryContractId).toBeUndefined();
+
+    process.env.FACTORY_CONTRACT_ID = "   ";
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.factoryContractId).toBeUndefined();
+  });
+
+  it("accepts a valid contract ID, trimmed", () => {
+    process.env.FACTORY_CONTRACT_ID = `  ${VALID_FACTORY}  `;
+    expect(() => validateConfigAtStartup()).not.toThrow();
+    expect(config.factoryContractId).toBe(VALID_FACTORY);
+  });
+
+  it.each([
+    ["garbage", "nonsense"],
+    ["a G-address", "GAODBHVR63Z56MVQRBEJSYM2H5423LJ4WAPUUBOFG4JYY72S6ROKVZRX"],
+  ])("fails startup naming the variable for %s", (_label, value) => {
+    process.env.FACTORY_CONTRACT_ID = value;
+    expect(() => validateConfigAtStartup()).toThrow(/FACTORY_CONTRACT_ID/);
+  });
+});
+
 describe("related numeric settings validation (#1069)", () => {
   const OLD_ENV = { ...process.env };
 
