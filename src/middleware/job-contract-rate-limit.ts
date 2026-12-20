@@ -5,7 +5,8 @@ export type RateBucket = { count: number; resetAt: number };
 
 export interface RouteLimiterOptions {
   name?: string;
-  envPrefix: string;
+  /** Env var prefix (`${envPrefix}_MAX` / `_WINDOW_MS`). Omit only when both resolvers are supplied. */
+  envPrefix?: string;
   defaultMax: number;
   defaultWindowMs: number;
   maxKeys?: number;
@@ -35,6 +36,9 @@ export function makeRouteLimiter(options: RouteLimiterOptions): RouteLimiterMidd
   // supplies its own resolvers (e.g. to share an existing config getter):
   // registering it anyway would validate env vars nothing ever reads.
   if (!options.resolveMax || !options.resolveWindowMs) {
+    if (!envPrefix) {
+      throw new Error("makeRouteLimiter needs envPrefix unless both resolveMax and resolveWindowMs are given");
+    }
     registerRouteRateLimitEnv(envPrefix, defaultMax, defaultWindowMs);
   }
   const buckets = new Map<string, RateBucket>();

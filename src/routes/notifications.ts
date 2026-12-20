@@ -70,7 +70,6 @@ function requireEmailNotificationsEnabled(
 // both the per-IP and per-email limiter here instead of hand-rolling a
 // second, unbounded implementation.
 const emailSubscribeIpRateLimit = makeRouteLimiter({
-  envPrefix: "EMAIL_RATE_LIMIT_IP", // unused: resolveMax/resolveWindowMs below read the existing EMAIL_RATE_LIMIT_* vars instead.
   defaultMax: 5,
   defaultWindowMs: 3600000,
   resolveMax: () => config.emailRateLimitMaxPerIp,
@@ -82,7 +81,6 @@ const emailSubscribeIpRateLimit = makeRouteLimiter({
 });
 
 const emailSubscribeEmailRateLimit = makeRouteLimiter({
-  envPrefix: "EMAIL_RATE_LIMIT_EMAIL", // unused, same reason as above.
   defaultMax: 3,
   defaultWindowMs: 3600000,
   resolveMax: () => config.emailRateLimitMaxPerEmail,
