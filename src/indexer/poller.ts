@@ -948,7 +948,7 @@ export async function pollEvents(): Promise<boolean> {
     // catch, surface as an unhandled rejection, and crash the process.
     // The escrow factory (#660): index it so its `created` events register
     // each new escrow contract.
-    const factoryContractId = process.env.FACTORY_CONTRACT_ID;
+    const factoryContractId = config.factoryContractId;
     if (factoryContractId && !getActiveContractIds().includes(factoryContractId)) {
       registerContract(factoryContractId, "factory");
     }

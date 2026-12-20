@@ -229,7 +229,7 @@ describe("GET /api/jobs/:contractId – logging traces", () => {
       sequenceNumber: () => "123456789",
       incrementSequenceNumber: () => {},
     });
-    infoSpy = jest.spyOn(logger, "info");
+    infoSpy = jest.spyOn(logger, "debug");
     warnSpy = jest.spyOn(logger, "warn");
     errorSpy = jest.spyOn(logger, "error");
   });

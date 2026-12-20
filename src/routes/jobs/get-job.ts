@@ -199,10 +199,13 @@ router.get(
         inFlight: inFlightFeePreviewRequests as Map<string, Promise<Record<string, unknown>>>,
         key: cacheKey,
         log: (source) => {
-          if (source === "cache") {
-            logger.info("Fee preview served from cache", { contractId, amount });
-          } else if (source === "in-flight") {
-            logger.info("Fee preview served from in-flight cache", { contractId, amount });
+          // The request logger's single end-of-request line already carries
+          // this via res.locals.cacheSource (#1132); kept at debug here so
+          // the path is still traceable without an extra info-level line on
+          // every poll of this endpoint.
+          res.locals.cacheSource = source;
+          if (source !== "rpc") {
+            logger.debug("Fee preview served from cache", { contractId, amount, source });
           }
         },
         produce: async () => {
@@ -264,7 +267,7 @@ router.get(
   async (req: Request, res: Response) => {
     const contractId = req.params.contractId as string;
 
-    logger.info("Fetching job", { contractId });
+    logger.debug("Fetching job", { contractId });
 
     // Deliberately unauthenticated, for the same reason as
     // GET /by-wallet/:address above: this reads contract state that anyone can
@@ -307,8 +310,11 @@ router.get(
         return { ...base, ...flags };
       });
 
+      // Carried on the request logger's single end-of-request line via
+      // res.locals.cacheSource (#1132) instead of an extra info line here.
+      res.locals.cacheSource = source;
       if (source !== "rpc") {
-        logger.info("Job state served from cache", { contractId, source });
+        logger.debug("Job state served from cache", { contractId, source });
       }
 
       if (!job) {
@@ -317,7 +323,7 @@ router.get(
         return;
       }
 
-      logger.info("Job fetched successfully", {
+      logger.debug("Job fetched successfully", {
         contractId,
         client: maskAddress(job.client),
         freelancer: maskAddress(job.freelancer),

@@ -94,6 +94,21 @@ export const config = {
     return value;
   },
 
+  /**
+   * `FACTORY_CONTRACT_ID`: the escrow factory contract, used to choose
+   * between the factory's and an escrow's token/whitelist methods (#1131).
+   * Unset is a valid, common configuration (no factory deployed yet); a
+   * typo'd value is not, since it silently misclassifies the real factory.
+   */
+  get factoryContractId(): string | undefined {
+    const value = (process.env.FACTORY_CONTRACT_ID || "").trim();
+    if (value === "") return undefined;
+    if (!StrKey.isValidContract(value)) {
+      throw new Error(`Invalid environment variable FACTORY_CONTRACT_ID: not a valid Stellar contract ID`);
+    }
+    return value;
+  },
+
   // HTTP server port (#1065)
   get port(): number {
     return readIntEnv("PORT", 3001, 1, 65535);

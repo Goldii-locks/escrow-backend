@@ -260,15 +260,14 @@ describe("GET /api/jobs/:contractId – info-level address privacy", () => {
   it("emits no full G-address at info level", async () => {
     await request(buildApp()).get(`/api/jobs/${C_TOKEN}`).expect(200);
 
-    const out = infoOutput();
-    expect(out.length).toBeGreaterThan(0);
-    expect(out).not.toMatch(FULL_G_RE);
+    // The per-request trace lines moved to debug (#1132), so info may be empty.
+    expect(infoOutput()).not.toMatch(FULL_G_RE);
   });
 
-  it("emits masked forms for client, freelancer, and arbiter at info level", async () => {
+  it("emits masked forms for client, freelancer, and arbiter in the trace", async () => {
     await request(buildApp()).get(`/api/jobs/${C_TOKEN}`).expect(200);
 
-    const out = infoOutput();
+    const out = debugOutput();
     expect(out).toContain(maskOf(G_CLIENT));
     expect(out).toContain(maskOf(G_FREELANCER));
     expect(out).toContain(maskOf(G_ARBITER));

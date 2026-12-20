@@ -19,12 +19,14 @@ const mockSimulateTransaction = jest.fn<() => Promise<unknown>>();
 const mockLoggerInfo = jest.fn();
 const mockLoggerWarn = jest.fn();
 const mockLoggerError = jest.fn();
+const mockLoggerDebug = jest.fn();
 
 jest.unstable_mockModule("../src/utils/logger.js", () => ({
   default: {
     info: mockLoggerInfo,
     warn: mockLoggerWarn,
     error: mockLoggerError,
+    debug: mockLoggerDebug,
   },
 }));
 
@@ -64,6 +66,7 @@ describe("GET /api/jobs/:contractId/whitelist – Robust Error Handling (Issue #
     mockLoggerInfo.mockReset();
     mockLoggerWarn.mockReset();
     mockLoggerError.mockReset();
+    mockLoggerDebug.mockReset();
     resetJobWhitelistRateLimitBuckets();
     resetWhitelistCache();
 
@@ -100,7 +103,7 @@ describe("GET /api/jobs/:contractId/whitelist – Robust Error Handling (Issue #
       });
     });
 
-    it("logs success with correct tokenCount", async () => {
+    it("logs success with correct tokenCount at debug, not info (#1132)", async () => {
       const vec = tokenVecScVal(TOKEN_A, TOKEN_B, TOKEN_C);
       mockSimulateTransaction.mockResolvedValue({
         result: { retval: vec },
@@ -110,9 +113,13 @@ describe("GET /api/jobs/:contractId/whitelist – Robust Error Handling (Issue #
         .get(`/api/jobs/${VALID_CONTRACT}/whitelist`)
         .expect(200);
 
-      expect(mockLoggerInfo).toHaveBeenCalledWith(
+      expect(mockLoggerDebug).toHaveBeenCalledWith(
         "Whitelisted tokens fetched successfully",
         { contractId: VALID_CONTRACT, tokenCount: 3 }
+      );
+      expect(mockLoggerInfo).not.toHaveBeenCalledWith(
+        "Whitelisted tokens fetched successfully",
+        expect.anything(),
       );
     });
 

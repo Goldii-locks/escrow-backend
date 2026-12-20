@@ -14,6 +14,7 @@ import { classifySimError } from "./errors.js";
 import { txStatusCache } from "./caches.js";
 import { safeCacheSet } from "../../utils/cache.js";
 import type { ContractType } from "../../utils/contract-errors.js";
+import { config } from "../../config.js";
 
 const router = Router();
 
@@ -68,7 +69,7 @@ function contractError(
       const code = scValErrorCode(value);
       if (code === undefined) continue;
       const emitter = event.contractId && StrKey.encodeContract(event.contractId.value);
-      const isFactory = emitter !== null && emitter === process.env.FACTORY_CONTRACT_ID;
+      const isFactory = emitter !== null && emitter === config.factoryContractId;
       return { code, contractType: isFactory ? "factory" : "escrow" };
     }
   }

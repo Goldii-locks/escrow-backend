@@ -1,4 +1,4 @@
-import type { Request, Response, NextFunction } from "express";
+import type { Request, Response } from "express";
 import { z } from "zod";
 import {
   Contract,
@@ -405,7 +405,7 @@ export {
   historyQuerySchema, logger, isValidStellarContractId, randomUUID,
 };
 export type {
-  Request, Response, NextFunction, RequestWithValidatedQuery, ByWalletQuery,
+  Request, Response, RequestWithValidatedQuery, ByWalletQuery,
   CreateJobDraftBody, CreateJobDraftLegacyBody, UpdateWhitelistBody, WhitelistUpdateBody,
   WhitelistUpdateRequestBody, FeePreviewQuery,
 };
