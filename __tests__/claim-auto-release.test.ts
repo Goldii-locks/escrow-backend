@@ -1,4 +1,4 @@
-import { truncateForLog } from "../src/utils/log-redaction.js";
+import { truncateForLog, maskAddress } from "../src/utils/log-redaction.js";
 import { jest } from "@jest/globals";
 import request from "supertest";
 import express from "express";
@@ -357,8 +357,16 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – er
     mockGetAccount.mockResolvedValue(MOCK_ACCOUNT);
   });
 
-  it("returns 500 when getAccount throws", async () => {
+  it("returns 404 when getAccount throws account not found (#1127: classified like every other route)", async () => {
     mockGetAccount.mockRejectedValue(new Error("account not found"));
+
+    const res = await request(buildApp()).post(ENDPOINT).send(VALID_BODY).expect(404);
+
+    expect(res.body).toEqual({ success: false, error: "Source account not found on network" });
+  });
+
+  it("returns 500 when getAccount throws a generic internal error", async () => {
+    mockGetAccount.mockRejectedValue(new Error("some unexpected rpc failure"));
 
     const res = await request(buildApp()).post(ENDPOINT).send(VALID_BODY).expect(500);
 
@@ -427,12 +435,12 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – er
   });
 
   it("returns sanitized 500 when prepareTransaction throws (no leak)", async () => {
-    mockPrepareTransaction.mockRejectedValue(new Error("Database connection timeout"));
+    mockPrepareTransaction.mockRejectedValue(new Error("Database connection reset by peer"));
 
     const res = await request(buildApp()).post(ENDPOINT).send(VALID_BODY).expect(500);
 
     expect(res.body).toEqual({ success: false, error: "Internal server error" });
-    expect(res.text).not.toContain("Database connection timeout");
+    expect(res.text).not.toContain("Database connection reset");
   });
 
   it("never includes stack traces in 500 responses", async () => {
@@ -502,7 +510,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
   });
 
   it("logs response sent with status=200 on success (RPC-built XDR) and includes all path vars + success", async () => {
@@ -518,7 +526,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
     expect(meta.status).toBe(200);
     expect(meta.success).toBe(true);
     expect(meta.cached).toBe(false);
@@ -538,7 +546,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
     expect(meta.xdrLength).toBe("AAAAAQ==".length);
   });
 
@@ -554,7 +562,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
   });
 
   it("logs cache-hit served with source=cache, xdrLength, and traceId", async () => {
@@ -573,7 +581,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
     expect(meta.source).toBe("cache");
     expect(meta.xdrLength).toBe("AAAAAQ==".length);
   });
@@ -594,7 +602,7 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
     expect(meta.status).toBe(200);
     expect(meta.success).toBe(true);
     expect(meta.cached).toBe(true);
@@ -651,7 +659,9 @@ describe("POST /api/jobs/:contractId/milestones/:index/claim-auto-release – tr
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_CONTRACT);
     expect(meta.index).toBe(0);
-    expect(meta.sourceAddress).toBe(VALID_ADDRESS);
+    // Info-level logs mask the address (#1126) — the HTTP logger already
+    // records the caller's IP, so a full address here is unnecessary exposure.
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_ADDRESS));
     expect(meta.status).toBe(500);
     expect(meta.success).toBe(false);
     expect(meta.error).toBe("rpc boom");

@@ -268,13 +268,6 @@ interface CachedUnsignedXdr extends BuildTxPayload {
   validUntil: number;
 }
 
-/** Reads `maxTime` off a built transaction, falling back to now + timeout. */
-export function unsignedTxValidUntil(tx: { timeBounds?: { maxTime: string } }): number {
-  const maxTime = Number(tx.timeBounds?.maxTime);
-  if (Number.isFinite(maxTime) && maxTime > 0) return maxTime;
-  return Math.floor(Date.now() / 1000) + UNSIGNED_TX_TIMEOUT_S;
-}
-
 export function isFreshBuildTx(entry: BuildTxPayload): boolean {
   const remaining = entry.validUntil - Date.now() / 1000;
   return remaining >= UNSIGNED_TX_MIN_REMAINING_S;

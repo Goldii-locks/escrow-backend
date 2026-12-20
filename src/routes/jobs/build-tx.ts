@@ -1,8 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import {
-  Contract,
-  TransactionBuilder,
   nativeToScVal,
   Address,
   buildTxRateLimit,
@@ -12,20 +10,16 @@ import {
   buildTxBodySchema,
   logger,
   randomUUID,
-  server,
 } from "./shared.js";
-import { config } from "../../config.js";
-import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
-import { getInclusionFee } from "../../utils/fee-helper.js";
+import { rejectedRequestLogMeta, maskAddress } from "../../utils/log-redaction.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
+import { prepareUnsignedPayload, SimError } from "../../utils/soroban-call.js";
 
 import {
   buildTxCache,
   buildTxCacheKey,
   inFlightBuildTxRequests,
   BUILD_TX_CACHE_TTL,
-  UNSIGNED_TX_TIMEOUT_S,
-  unsignedTxValidUntil,
   setCachedBuildTx,
   isFreshBuildTx,
   getContractCacheGeneration,
@@ -69,6 +63,9 @@ router.post(
     // Reuse the request id (#773); a fresh one when mounted without it.
     const traceId = req.id ?? randomUUID();
     const pathVars = { contractId, method, sourceAddress };
+    // Masked copy for info-level logs: full addresses must never appear at
+    // info, since the HTTP logger already records the caller's IP (#1126).
+    const infoPathVars = { contractId, method, sourceAddress: maskAddress(sourceAddress) };
 
     try {
       // Validate for whitelist management methods
@@ -105,30 +102,12 @@ router.post(
         log: (s) => {
           logger.info("Build-tx request processed", {
             traceId,
-            ...pathVars,
+            ...infoPathVars,
             source: s,
           });
         },
         produce: async () => {
           const generationAtStart = getContractCacheGeneration(contractId as string);
-          const inclusionFee = await getInclusionFee(server);
-          logger.debug("Building Stellar transaction for build-tx", {
-            traceId,
-            ...pathVars,
-            method,
-            fee: inclusionFee,
-            timeout: UNSIGNED_TX_TIMEOUT_S,
-          });
-          const contract = new Contract(contractId as string);
-          logger.debug("Fetching Stellar account for build-tx", {
-            traceId,
-            ...pathVars,
-          });
-          const account = await server.getAccount(sourceAddress as string);
-          logger.debug("Stellar account fetched for build-tx", {
-            traceId,
-            ...pathVars,
-          });
 
           const toScVal = (a: ContractArg): ReturnType<typeof nativeToScVal> => {
             if (a.type === "address") return Address.fromString(String(a.value)).toScVal();
@@ -157,32 +136,23 @@ router.post(
           };
           const scArgs = ((args as ContractArg[]) || []).map((a) => toScVal(a));
 
-          const tx = new TransactionBuilder(account, {
-            fee: inclusionFee,
-            networkPassphrase: config.networkPassphrase,
-          })
-            .addOperation(contract.call(method, ...scArgs))
-            .setTimeout(UNSIGNED_TX_TIMEOUT_S)
-            .build();
-
-          logger.debug("Calling prepareTransaction on Stellar RPC for build-tx", {
-            traceId,
-            ...pathVars,
+          const payload: BuildTxPayload = await prepareUnsignedPayload({
+            contractId: contractId as string,
+            method,
+            args: scArgs,
+            sourceAddress: sourceAddress as string,
+            onStage: (stage, meta) => {
+              if (stage === "build") {
+                logger.debug("Building Stellar transaction for build-tx", {
+                  traceId,
+                  ...pathVars,
+                  fee: meta?.fee,
+                  timeout: meta?.timeout,
+                });
+              }
+            },
           });
-          const prepared = await server.prepareTransaction(tx);
-          const xdr = prepared.toXDR();
-          const totalFee = String(prepared.fee);
-          const resourceFee = String(
-            BigInt(totalFee) >= BigInt(inclusionFee)
-              ? BigInt(totalFee) - BigInt(inclusionFee)
-              : 0n,
-          );
-          const payload: BuildTxPayload = {
-            xdr,
-            hash: Buffer.from(prepared.hash()).toString("hex"),
-            validUntil: unsignedTxValidUntil(tx),
-            fee: { total: totalFee, inclusion: String(inclusionFee), resource: resourceFee },
-          };
+          const xdr = payload.xdr;
           // An indexed event invalidated this contract while the XDR was being
           // built: the payload may be stale, so serve it but do not cache it.
           if (getContractCacheGeneration(contractId as string) === generationAtStart) {
@@ -207,7 +177,7 @@ router.post(
 
       sendBuildTxSuccess(res, payload);
     } catch (err: unknown) {
-      const message = formatError(err);
+      const message = err instanceof SimError ? err.rawError ?? formatError(err) : formatError(err);
       const stack = err instanceof Error ? err.stack : undefined;
       logger.debug("Build-tx error caught", {
         traceId,
@@ -215,6 +185,16 @@ router.post(
         error: message,
         stack,
       });
+      if (err instanceof SimError) {
+        logger.error("Failed to build build-tx transaction", {
+          traceId,
+          ...pathVars,
+          status: err.status,
+          error: err.rawError ?? message,
+        });
+        sendError(res, err.status, err.message);
+        return;
+      }
       logger.error("Failed to build build-tx transaction", {
         traceId,
         ...pathVars,

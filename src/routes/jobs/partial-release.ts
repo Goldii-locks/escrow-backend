@@ -1,8 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import {
-  Contract,
-  TransactionBuilder,
   nativeToScVal,
   Address,
   partialReleaseRateLimit,
@@ -13,31 +11,25 @@ import {
   partialReleaseBodySchema,
   logger,
   randomUUID,
-  server,
   sendSuccess,
   truncateForLog,
 } from "./shared.js";
-import { config } from "../../config.js";
-import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
-import { getInclusionFee } from "../../utils/fee-helper.js";
+import { rejectedRequestLogMeta, maskAddress } from "../../utils/log-redaction.js";
 
 import {
   partialReleaseCache,
   partialReleaseCacheKey,
   inFlightPartialReleaseRequests,
-  UNSIGNED_TX_TIMEOUT_S,
-  unsignedTxValidUntil,
   setCachedBuildTx,
   isFreshBuildTx,
   PARTIAL_RELEASE_CACHE_TTL,
   type BuildTxPayload,
 } from "./caches.js";
 import { cachedSingleFlight } from "./dedupe.js";
-import {
-  classifySimError,
-} from "./errors.js";
+import { SimError } from "./errors.js";
 import { formatError } from "../../utils/format-error.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
+import { prepareUnsignedPayload } from "../../utils/soroban-call.js";
 
 const router = Router();
 
@@ -83,7 +75,7 @@ router.post(
         contractId,
         index,
         amount,
-        sourceAddress,
+        sourceAddress: maskAddress(sourceAddress),
       });
 
       const cacheKey = partialReleaseCacheKey(
@@ -115,68 +107,20 @@ router.post(
           }
         },
         produce: async () => {
-          let account;
-          try {
-            account = await server.getAccount(sourceAddress as string);
-          } catch (err: unknown) {
-            const errMsg = formatError(err);
-            const { status, message } = classifySimError(errMsg);
-            logger.error("Failed to get account for partial release", {
-              traceId,
-              contractId,
-              index,
-              sourceAddress,
-              error: errMsg,
-              stack: err instanceof Error ? err.stack : undefined,
-            });
-            throw { status, message };
-          }
-
-          const contract = new Contract(contractId as string);
           const amountNum = BigInt(amount);
-          const inclusionFee = await getInclusionFee(server);
-
-          const tx = new TransactionBuilder(account, {
-            fee: inclusionFee,
-            networkPassphrase: config.networkPassphrase,
-          })
-            .addOperation(contract.call(
-              "approve_partial",
+          const payload: BuildTxPayload = await prepareUnsignedPayload({
+            contractId: contractId as string,
+            method: "approve_partial",
+            args: [
               Address.fromString(sourceAddress).toScVal(),
               nativeToScVal(Number(index), { type: "u32" }),
-              nativeToScVal(amountNum, { type: "i128" })
-            ))
-            .setTimeout(UNSIGNED_TX_TIMEOUT_S)
-            .build();
-
-          let prepared;
-          try {
-            prepared = await server.prepareTransaction(tx);
-          } catch (err: unknown) {
-            const errMsg = formatError(err);
-            const { status, message } = classifySimError(errMsg);
-            logger.error("Failed to prepare transaction for partial release", {
-              traceId,
-              contractId,
-              index,
-              error: errMsg,
-            });
-            throw { status, message };
-          }
-
-          const xdr = prepared.toXDR();
-          const totalFee = String(prepared.fee);
-          const resourceFee = String(
-            BigInt(totalFee) >= BigInt(inclusionFee)
-              ? BigInt(totalFee) - BigInt(inclusionFee)
-              : 0n,
-          );
-          const payload: BuildTxPayload = {
-            xdr,
-            hash: Buffer.from(prepared.hash()).toString("hex"),
-            validUntil: unsignedTxValidUntil(tx),
-            fee: { total: totalFee, inclusion: String(inclusionFee), resource: resourceFee },
-          };
+              nativeToScVal(amountNum, { type: "i128" }),
+            ],
+            sourceAddress: sourceAddress as string,
+            onStage: (stage) => {
+              logger.debug(`partial-release stage: ${stage}`, { traceId, contractId, index, stage });
+            },
+          });
           setCachedBuildTx(partialReleaseCache, cacheKey, payload, PARTIAL_RELEASE_CACHE_TTL);
           return payload;
         },
@@ -188,14 +132,15 @@ router.post(
 
       sendSuccess(res, payload);
     } catch (err: unknown) {
-      if (
-        typeof err === "object" &&
-        err !== null &&
-        "status" in err &&
-        "message" in err
-      ) {
-        const { status, message } = err as { status: number; message: string };
-        sendError(res, status, message);
+      if (err instanceof SimError) {
+        logger.error("Failed to prepare transaction for partial release", {
+          traceId,
+          contractId: req.params.contractId,
+          index: req.params.index,
+          status: err.status,
+          error: err.rawError ?? err.message,
+        });
+        sendError(res, err.status, err.message);
         return;
       }
       const errMsg = formatError(err);

@@ -1,7 +1,6 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import {
-  Contract,
   Networks,
   TransactionBuilder,
   BASE_FEE,
@@ -385,7 +384,7 @@ export function convertScValToNativeStrings(value: unknown): unknown {
 
 
 export {
-  Contract, Networks, TransactionBuilder, BASE_FEE, nativeToScVal, scValToNative, Address,
+  Networks, TransactionBuilder, BASE_FEE, nativeToScVal, scValToNative, Address,
   getJobsByWallet, getEventsByContract, iterateEventsByContract, saveJobDraft, getJobDraftById,
   jobContractRateLimit, jobWhitelistRateLimit, whitelistUpdateRateLimit, partialReleaseRateLimit,
   buildTxRateLimit, timeRemainingRateLimit, createJobDraftRateLimit, claimAutoReleaseRateLimit,

@@ -1,4 +1,5 @@
 import { jest } from "@jest/globals";
+import { maskAddress } from "../src/utils/log-redaction.js";
 import { globalCors } from "../src/middleware/global-cors.js";
 import request from "supertest";
 import express from "express";
@@ -122,13 +123,22 @@ describe("POST /api/jobs/build-tx — error sanitization (#70)", () => {
     expect(body).not.toContain(".js:");
   });
 
-  it("returns 500 when getAccount throws", async () => {
+  it("returns 404 when getAccount throws account not found (#1127: classified like every other route)", async () => {
     mockGetAccount.mockRejectedValue(new Error("account not found: internal details"));
+
+    const res = await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(404);
+
+    expect(res.body).toEqual({ success: false, error: "Source account not found on network" });
+    expect(JSON.stringify(res.body)).not.toContain("internal details");
+  });
+
+  it("returns 500 when getAccount throws a generic internal error", async () => {
+    mockGetAccount.mockRejectedValue(new Error("some unexpected rpc failure"));
 
     const res = await request(app).post("/api/jobs/build-tx").send(VALID_BODY).expect(500);
 
     expect(res.body).toEqual({ success: false, error: "Internal server error" });
-    expect(JSON.stringify(res.body)).not.toContain("account not found");
+    expect(JSON.stringify(res.body)).not.toContain("unexpected rpc failure");
   });
 
   it("response body has only success and error fields on failure", async () => {
@@ -691,7 +701,9 @@ describe("POST /api/jobs/build-tx — Winston traces (#109)", () => {
     expect(typeof meta.traceId).toBe("string");
     expect(meta.contractId).toBe(VALID_BODY.contractId);
     expect(meta.method).toBe(VALID_BODY.method);
-    expect(meta.sourceAddress).toBe(VALID_BODY.sourceAddress);
+    // Info-level logs mask the address (#1126) — the HTTP logger already
+    // records the caller's IP, so a full address here is unnecessary exposure.
+    expect(meta.sourceAddress).toBe(maskAddress(VALID_BODY.sourceAddress));
     expect(meta.source).toBe("rpc");
   });
 

@@ -1,8 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import {
-  Contract,
-  TransactionBuilder,
   nativeToScVal,
   Address,
   claimAutoReleaseRateLimit,
@@ -12,28 +10,25 @@ import {
   claimAutoReleaseBodySchema,
   logger,
   randomUUID,
-  server,
   sendSuccess,
   sendError,
   truncateForLog,
 } from "./shared.js";
-import { config } from "../../config.js";
-import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
-import { getInclusionFee } from "../../utils/fee-helper.js";
+import { rejectedRequestLogMeta, maskAddress } from "../../utils/log-redaction.js";
 
 import {
   claimAutoReleaseCache,
   inFlightClaimAutoReleaseRequests,
   CLAIM_AUTO_RELEASE_TTL,
-  UNSIGNED_TX_TIMEOUT_S,
-  unsignedTxValidUntil,
   setCachedBuildTx,
   isFreshBuildTx,
   type BuildTxPayload,
 } from "./caches.js";
 import { cachedSingleFlight } from "./dedupe.js";
+import { SimError } from "./errors.js";
 import { formatError } from "../../utils/format-error.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
+import { prepareUnsignedPayload } from "../../utils/soroban-call.js";
 
 const router = Router();
 
@@ -63,6 +58,9 @@ router.post(
     // Reuse the request id (#773); a fresh one when mounted without it.
     const traceId = req.id ?? randomUUID();
     const pathVars = { contractId, index, sourceAddress };
+    // Masked copy for info-level logs: full addresses must never appear at
+    // info, since the HTTP logger already records the caller's IP (#1126).
+    const infoPathVars = { contractId, index, sourceAddress: maskAddress(sourceAddress) };
 
     logger.debug("Claim auto-release handler entered", {
       traceId,
@@ -73,7 +71,7 @@ router.post(
 
     logger.info("Claim auto-release request received", {
       traceId,
-      ...pathVars,
+      ...infoPathVars,
     });
 
     try {
@@ -96,7 +94,7 @@ router.post(
             traceId,
             ...pathVars,
             cacheKey,
-            error: formatError(err),
+            error: err instanceof SimError ? err.rawError ?? formatError(err) : formatError(err),
           });
         },
         log: (s) => {
@@ -105,7 +103,7 @@ router.post(
             const cached = claimAutoReleaseCache.get<BuildTxPayload>(cacheKey);
             logger.info("Claim auto-release XDR served from cache", {
               traceId,
-              ...pathVars,
+              ...infoPathVars,
               source: "cache",
               xdrLength: cached?.xdr.length ?? 0,
             });
@@ -117,7 +115,7 @@ router.post(
             });
             logger.info("Claim auto-release response sent", {
               traceId,
-              ...pathVars,
+              ...infoPathVars,
               status: 200,
               success: true,
               cached: true,
@@ -128,55 +126,37 @@ router.post(
         produce: async () => {
           logger.info("Fetching claim auto-release XDR from Stellar RPC", {
             traceId,
-            ...pathVars,
+            ...infoPathVars,
           });
 
-          const inclusionFee = await getInclusionFee(server);
-          logger.debug("Building Stellar transaction for claim auto-release", {
-            traceId,
-            ...pathVars,
-            fee: inclusionFee,
-            timeout: UNSIGNED_TX_TIMEOUT_S,
+          const payload: BuildTxPayload = await prepareUnsignedPayload({
+            contractId,
+            method: "claim_auto_release",
+            args: [
+              Address.fromString(sourceAddress).toScVal(),
+              nativeToScVal(Number(index), { type: "u32" }),
+            ],
+            sourceAddress: sourceAddress as string,
+            onStage: (stage, meta) => {
+              if (stage === "account") logger.debug("Fetching Stellar account", { traceId, ...pathVars });
+              else if (stage === "account-fetched") logger.debug("Stellar account fetched", { traceId, ...pathVars });
+              else if (stage === "build") {
+                logger.debug("Building Stellar transaction for claim auto-release", {
+                  traceId,
+                  ...pathVars,
+                  fee: meta?.fee,
+                  timeout: meta?.timeout,
+                });
+              } else if (stage === "prepare") {
+                logger.debug("Calling prepareTransaction on Stellar RPC", { traceId, ...pathVars });
+              }
+            },
           });
-          const contract = new Contract(contractId);
-          logger.debug("Fetching Stellar account", { traceId, ...pathVars });
-          const account = await server.getAccount(sourceAddress as string);
-          logger.debug("Stellar account fetched", { traceId, ...pathVars });
-
-          const tx = new TransactionBuilder(account, {
-            fee: inclusionFee,
-            networkPassphrase: config.networkPassphrase,
-          })
-            .addOperation(
-              contract.call(
-                "claim_auto_release",
-                Address.fromString(sourceAddress).toScVal(),
-                nativeToScVal(Number(index), { type: "u32" }),
-              ),
-            )
-            .setTimeout(UNSIGNED_TX_TIMEOUT_S)
-            .build();
-
-          logger.debug("Calling prepareTransaction on Stellar RPC", { traceId, ...pathVars });
-          const prepared = await server.prepareTransaction(tx);
-          const xdr = prepared.toXDR();
-          const totalFee = String(prepared.fee);
-          const resourceFee = String(
-            BigInt(totalFee) >= BigInt(inclusionFee)
-              ? BigInt(totalFee) - BigInt(inclusionFee)
-              : 0n,
-          );
-          const payload: BuildTxPayload = {
-            xdr,
-            hash: Buffer.from(prepared.hash()).toString("hex"),
-            validUntil: unsignedTxValidUntil(tx),
-            fee: { total: totalFee, inclusion: String(inclusionFee), resource: resourceFee },
-          };
           logger.debug("Storing claim auto-release XDR in cache", {
             traceId,
             ...pathVars,
             cacheKey,
-            xdrLength: xdr.length,
+            xdrLength: payload.xdr.length,
             ttlSeconds: CLAIM_AUTO_RELEASE_TTL,
           });
           setCachedBuildTx(claimAutoReleaseCache, cacheKey, payload, CLAIM_AUTO_RELEASE_TTL);
@@ -192,13 +172,13 @@ router.post(
       if (sourceRef.current === "in-flight") {
         logger.info("Claim auto-release XDR served from in-flight cache", {
           traceId,
-          ...pathVars,
+          ...infoPathVars,
           source: "in-flight",
           xdrLength: payload.xdr.length,
         });
         logger.info("Claim auto-release response sent", {
           traceId,
-          ...pathVars,
+          ...infoPathVars,
           status: 200,
           success: true,
           cached: true,
@@ -217,12 +197,12 @@ router.post(
 
       logger.info("Claim auto-release XDR built successfully", {
         traceId,
-        ...pathVars,
+        ...infoPathVars,
         xdrLength: payload.xdr.length,
       });
       logger.info("Claim auto-release response sent", {
         traceId,
-        ...pathVars,
+        ...infoPathVars,
         status: 200,
         success: true,
         cached: false,
@@ -237,8 +217,10 @@ router.post(
       });
       sendSuccess(res, payload);
     } catch (err: unknown) {
-      const message = formatError(err);
+      const message = err instanceof SimError ? err.rawError ?? formatError(err) : formatError(err);
       const stack = err instanceof Error ? err.stack : undefined;
+      const status = err instanceof SimError ? err.status : 500;
+      const clientError = err instanceof SimError ? err.message : "Internal server error";
       logger.debug("Claim auto-release error caught", {
         traceId,
         ...pathVars,
@@ -248,10 +230,10 @@ router.post(
       logger.error("Failed to build claim-auto-release tx", {
         traceId,
         ...pathVars,
+        ...(err instanceof SimError ? { status } : {}),
         error: message,
         stack,
       });
-      const clientError = "Internal server error";
       logger.debug("Claim auto-release error response body prepared", {
         traceId,
         ...pathVars,
@@ -260,12 +242,12 @@ router.post(
       });
       logger.info("Claim auto-release response sent", {
         traceId,
-        ...pathVars,
-        status: 500,
+        ...infoPathVars,
+        status,
         success: false,
         error: message,
       });
-      sendError(res, 500, clientError);
+      sendError(res, status, clientError);
     }
   },
 );

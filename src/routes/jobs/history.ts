@@ -18,6 +18,7 @@ import type { EventDbRow } from "../../indexer/db.js";
 import type { HistoryQuery } from "../../schemas/jobs.js";
 import { formatError } from "../../utils/format-error.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
+import { isVersionedPath } from "../../middleware/api-version.js";
 
 const router = Router();
 
@@ -47,10 +48,6 @@ export function toHistoryEvent(row: EventDbRow): HistoryEvent {
     txHash: row.txHash ?? row.tx_hash ?? null,
     data,
   };
-}
-
-function isVersionedPath(originalUrl: string): boolean {
-  return /^\/api\/v1(?:[/?]|$)/.test(originalUrl);
 }
 
 // GET /api/jobs/:contractId/history - event timeline for a single job

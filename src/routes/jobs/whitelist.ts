@@ -1,8 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import {
-  Contract,
-  TransactionBuilder,
   Address,
   jobWhitelistRateLimit,
   whitelistUpdateRateLimit,
@@ -19,21 +17,20 @@ import {
   buildSimulationTx,
   truncateForLog,
 } from "./shared.js";
-import { config } from "../../config.js";
-import { classifySimError } from "./errors.js";
+import { classifySimError, SimError } from "./errors.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
-import { getInclusionFee } from "../../utils/fee-helper.js";
 import type {
   UpdateWhitelistBody, WhitelistUpdateBody, WhitelistUpdateRequestBody,
 } from "./shared.js";
 import { whitelistCache ,
   inFlightWhitelistRequests,
-  UNSIGNED_TX_TIMEOUT_S,
 } from "./caches.js";
 import { cachedSingleFlight } from "./dedupe.js";
+import { config } from "../../config.js";
 import { formatError } from "../../utils/format-error.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
 import { safeCacheSet } from "../../utils/cache.js";
+import { prepareUnsignedPayload } from "../../utils/soroban-call.js";
 
 /**
  * Classifies a thrown error into an HTTP response. Extracted so the read
@@ -53,7 +50,9 @@ function respondWithSimFailure(
   contractId: string,
   kind: "fetch" | "update",
 ): void {
-  const message = formatError(err);
+  // prepareUnsignedPayload wraps RPC failures in a SimError whose message is
+  // already client-safe; classify on the original text instead.
+  const message = err instanceof SimError ? err.rawError ?? formatError(err) : formatError(err);
   const notFoundLabel = kind === "fetch" ? "Job not found" : "Job not found for whitelist update";
   const unauthorizedLabel =
     kind === "fetch" ? "Unauthorized request" : "Unauthorized request for whitelist update";
@@ -241,38 +240,35 @@ router.post(
     // verifying the contract and echoing the address list back like the bulk
     // form below does.
     if (isSingleTokenForm) {
+      // Unlike sourceAddress/adminAddress, `token` is the whitelisted
+      // contract's address — already public via GET /:contractId/whitelist,
+      // so masking it here buys no privacy and would only hide the detail
+      // that makes this log useful (#1126).
       logger.info("Processing whitelist update", { contractId, token, action });
 
       try {
-        const contract = new Contract(contractId);
-        const account = await server.getAccount(
-          adminAddress || process.env.DEPLOYER_ADDRESS || "",
-        );
         const methods = tokenWriteMethods(contractId);
         const method =
           action === "remove"
             ? methods.remove
             : methods.add;
 
-        const tx = new TransactionBuilder(account, {
-          fee: await getInclusionFee(server),
-          networkPassphrase: config.networkPassphrase,
-        })
-          .addOperation(
-            contract.call(
-              method,
-              new Address(adminAddress).toScVal(),
-              new Address(token).toScVal(),
-            ),
-          )
-          .setTimeout(UNSIGNED_TX_TIMEOUT_S)
-          .build();
+        // Shared build/prepare/fee-breakdown sequence (#1127); this route
+        // only needs the xdr, not the fee breakdown, so the rest of the
+        // payload is simply unused.
+        const payload = await prepareUnsignedPayload({
+          contractId,
+          method,
+          args: [new Address(adminAddress).toScVal(), new Address(token).toScVal()],
+          sourceAddress: adminAddress || process.env.DEPLOYER_ADDRESS || "",
+        });
 
-        const prepared = await server.prepareTransaction(tx);
-        const xdr = prepared.toXDR();
-
-        logger.info("Whitelist update transaction built", { contractId, token, action });
-        sendSuccess(res, { xdr });
+        logger.info("Whitelist update transaction built", {
+          contractId,
+          token,
+          action,
+        });
+        sendSuccess(res, { xdr: payload.xdr });
         return;
       } catch (err: unknown) {
         respondWithSimFailure(res, err, contractId, "update");

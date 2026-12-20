@@ -10,6 +10,17 @@ const maskAddressesInPath = (url: string): string =>
 /** Matches the versioned prefix: /api/v1, /api/v1/..., /api/v1?... (case-insensitive) */
 const VERSIONED_PATH = /^\/api\/v1(?:[/?]|$)/i;
 
+/**
+ * Whether `url` is on the versioned /api/v1/* path, independent of whether
+ * `legacyApiDeprecation` has run (#1124). Route handlers that need this
+ * before/without going through `req.isLegacyApi` should call this directly
+ * rather than keeping their own copy of the regex, which previously drifted
+ * (one copy ended up case-sensitive).
+ */
+export function isVersionedPath(url: string): boolean {
+  return VERSIONED_PATH.test(url);
+}
+
 let legacyRequestCount = 0;
 
 /** Current count of requests received on unversioned legacy /api/* endpoints (#929). */

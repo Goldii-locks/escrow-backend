@@ -96,7 +96,7 @@ describe("POST /api/jobs/:contractId/whitelist/update – schema validation", ()
       sequenceNumber:          () => "100",
       incrementSequenceNumber: () => {},
     });
-    mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAA==" });
+    mockPrepareTransaction.mockResolvedValue({ toXDR: () => "AAAAAA==", hash: () => Buffer.alloc(32), fee: "100" });
   });
 
   // ─────────────────────────────────────────────────────────────────────────
