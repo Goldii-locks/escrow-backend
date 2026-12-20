@@ -3806,15 +3806,19 @@ export function addSubscription(
     stmt.run(contractId, webhookUrl, JSON.stringify(eventTypes), filtersJson);
 
     // A fresh subscribe re-enables the subscription and clears the failure
-    // history (#701). The filters are refreshed to the latest request too.
+    // history (#701). The filters and event types are refreshed to the
+    // latest request too (#1136): re-subscribing to narrow or widen the
+    // event types is the common reason to send this request again, and the
+    // INSERT OR IGNORE above is a no-op for an existing row.
     db.prepare(
       `UPDATE webhook_subscriptions
        SET consecutive_failures = 0,
            disabled_at = NULL,
            last_error = NULL,
-           filters_json = ?
+           filters_json = ?,
+           event_types = ?
        WHERE contract_id = ? AND webhook_url = ?`
-    ).run(filtersJson, contractId, webhookUrl);
+    ).run(filtersJson, JSON.stringify(eventTypes), contractId, webhookUrl);
 
     return db
       .prepare("SELECT * FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url = ?")
@@ -3903,6 +3907,24 @@ export function getSubscriptionById(id: number): WebhookSubscription | undefined
   return getDb()
     .prepare("SELECT * FROM webhook_subscriptions WHERE id = ?")
     .get(id) as WebhookSubscription | undefined;
+}
+
+/**
+ * Count of existing subscriptions for a contract, excluding `excludeWebhookUrl`
+ * (#1137). The exclusion lets a re-subscribe of an already-registered URL
+ * through the per-contract cap, since `addSubscription` updates that row
+ * rather than adding a new one.
+ */
+export function countSubscriptionsForContract(
+  contractId: string,
+  excludeWebhookUrl?: string
+): number {
+  const row = getDb()
+    .prepare(
+      "SELECT COUNT(*) as count FROM webhook_subscriptions WHERE contract_id = ? AND webhook_url != ?"
+    )
+    .get(contractId, excludeWebhookUrl ?? "") as { count: number };
+  return row.count;
 }
 
 export function getSubscriptions(): WebhookSubscription[] {

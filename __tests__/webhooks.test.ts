@@ -41,12 +41,12 @@ describe("Subscription management – unit", () => {
     expect(sub.id).toBeGreaterThan(0);
   });
 
-  it("prevents duplicate subscriptions", () => {
+  it("prevents duplicate subscriptions and refreshes event types (#1136)", () => {
     addSubscription(CONTRACT_A, WEBHOOK_URL, ["fund"]);
     addSubscription(CONTRACT_A, WEBHOOK_URL, ["approve"]);
     const subs = getSubscriptions();
     expect(subs).toHaveLength(1);
-    expect(subs[0].event_types).toBe(JSON.stringify(["fund"]));
+    expect(subs[0].event_types).toBe(JSON.stringify(["approve"]));
   });
 
   it("removes a subscription", () => {

@@ -100,9 +100,8 @@ describe("event_type_filter – Transaction Isolation", () => {
       expect(all[0].event_types).toBe(JSON.stringify(["*"]));
     });
 
-    it("idempotent INSERT OR IGNORE still commits within transaction", () => {
+    it("re-subscribing the same URL keeps one row and refreshes its event types (#1136)", () => {
       const first = addSubscription(CONTRACT_A, WEBHOOK_URL_A, ["funded"]);
-      const firstTypes = first.event_types;
 
       const second = addSubscription(CONTRACT_A, WEBHOOK_URL_A, [
         "approved",
@@ -110,7 +109,7 @@ describe("event_type_filter – Transaction Isolation", () => {
       ]);
 
       expect(countSubscriptions()).toBe(1);
-      expect(second.event_types).toBe(firstTypes);
+      expect(second.event_types).toBe(JSON.stringify(["approved", "delivered"]));
       expect(second.id).toBe(first.id);
     });
 

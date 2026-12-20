@@ -360,6 +360,16 @@ export const config = {
   get webhookMaxDeliveryAttempts(): number {
     return readIntEnv("WEBHOOK_MAX_DELIVERY_ATTEMPTS", 25, 1);
   },
+  // A leaked or misused admin key can register unbounded subscriptions on
+  // one hot contract; every indexed event then fans out to all of them
+  // (#1137). Subscribing already needs the admin key, so this is not an
+  // anonymous-attacker limit, just a bound on the blast radius of a leaked one.
+  get webhookMaxSubscriptionsPerContract(): number {
+    return readIntEnv("WEBHOOK_MAX_SUBSCRIPTIONS_PER_CONTRACT", 20, 1);
+  },
+  get webhookMaxUrlLength(): number {
+    return readIntEnv("WEBHOOK_MAX_URL_LENGTH", 2048, 1);
+  },
 
   // Operator alerting (#1042). Empty URL disables alerting entirely.
   get opsAlertWebhookUrl(): string {

@@ -111,6 +111,26 @@ describe("validateWebhookUrl (#605)", () => {
       expect(validateWebhookUrl(url).ok).toBe(false);
     }
   });
+
+  it("rejects the IPv6 documentation range, Teredo and 6to4 addresses embedding a private IPv4 (#1135)", () => {
+    for (const url of [
+      "https://[2001:db8::1]/hook",
+      "https://[2001:db8:1234::abcd]/hook",
+      "https://[2001::1]/hook",
+      "https://[2001:0:4136:e378::1]/hook",
+      // 2002:0a00:0001:: embeds 10.0.0.1 (private, RFC 1918)
+      "https://[2002:a00:1::]/hook",
+      // 2002:a9fe:a9fe:: embeds 169.254.169.254 (link-local/EC2 metadata)
+      "https://[2002:a9fe:a9fe::]/hook",
+    ]) {
+      expect(validateWebhookUrl(url).ok).toBe(false);
+    }
+  });
+
+  it("allows a 6to4 address whose embedded IPv4 is public (#1135)", () => {
+    // 2002:5db8:d822:: embeds 93.184.216.34 (a public address)
+    expect(validateWebhookUrl("https://[2002:5db8:d822::]/hook").ok).toBe(true);
+  });
 });
 
 describe("isBlockedIpLiteral (#605)", () => {
@@ -141,7 +161,10 @@ describe("assertDeliveryTargetAllowed (#605)", () => {
 
     await expect(
       assertDeliveryTargetAllowed("https://example.com/hook", lookup)
-    ).resolves.toEqual({ ok: true, address: { address: "93.184.216.34", family: 4 } });
+    ).resolves.toEqual({
+      ok: true,
+      addresses: [{ address: "93.184.216.34", family: 4 }],
+    });
     expect(lookup).toHaveBeenCalledWith("example.com");
   });
 

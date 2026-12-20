@@ -30,11 +30,14 @@ import { Agent } from "undici";
 export type UrlCheckResult = { ok: true } | { ok: false; error: string };
 
 /**
- * Delivery-time result. When the host is a DNS name, `address` is always set
- * on success: it is the vetted address the request must connect to (#862).
+ * Delivery-time result. When the host is a DNS name, `addresses` is always
+ * set on success: it is the full set of vetted addresses the request may
+ * connect to (#862, #1134). A dual-stack host whose first record is
+ * unreachable from this environment can still be delivered to via a later
+ * address in the list, the same way a normal `fetch` would try each one.
  */
 export type DeliveryTargetResult =
-  | { ok: true; address?: LookupAddress }
+  | { ok: true; addresses?: LookupAddress[] }
   | { ok: false; error: string };
 
 export type LookupAddress = { address: string; family: number };
@@ -152,6 +155,9 @@ function isBlockedIpv6(hextets: number[]): boolean {
   if (h0 === 0x64 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
     return embeddedIpv4Blocked(h7, h6);
   }
+  if (h0 === 0x2001 && h1 === 0x0db8) return true; // 2001:db8::/32 documentation range
+  if (h0 === 0x2001 && h1 === 0) return true; // 2001::/32 Teredo
+  if (h0 === 0x2002) return embeddedIpv4Blocked(h2, h1); // 2002::/16 6to4, embeds IPv4 in bytes 2-5
   return false;
 }
 
@@ -364,8 +370,11 @@ export async function assertDeliveryTargetAllowed(
     return { ok: false, error: BLOCKED_PRIVATE_ERROR };
   }
 
-  // Every answer was vetted; connect to the first one and never resolve again.
-  return { ok: true, address: addresses[0] };
+  // Every answer was vetted; connect to one of these and never resolve
+  // again. Keeping the full list (#1134) lets the pinned dispatcher fall
+  // back to a later address when the first one is unreachable, instead of
+  // pinning to a single address that may be the wrong family for this host.
+  return { ok: true, addresses };
 }
 
 
@@ -377,10 +386,17 @@ type LookupCallback = (
 
 /**
  * A `dns.lookup`-compatible resolver that always answers with the vetted
- * address, whatever hostname it is asked about (#862). Used as the socket
+ * addresses, whatever hostname it is asked about (#862). Used as the socket
  * lookup for delivery so the connection cannot be re-resolved elsewhere.
+ *
+ * undici's connector asks with `{ all: true }` so it can try each address in
+ * turn (#1134): answering with only the first vetted address there would
+ * strand a dual-stack host whose first record is unreachable from this
+ * environment, even though every address in the list was vetted. A
+ * non-`all` lookup (not used by undici, but kept for API compatibility)
+ * still answers with just the first address.
  */
-export function pinnedLookup(vetted: LookupAddress) {
+export function pinnedLookup(vetted: LookupAddress[]) {
   return (
     _hostname: string,
     options: LookupOptions | number | LookupCallback,
@@ -388,16 +404,22 @@ export function pinnedLookup(vetted: LookupAddress) {
   ): void => {
     const cb = (typeof options === "function" ? options : callback) as LookupCallback;
     const all = typeof options === "object" && options !== null && options.all === true;
-    if (all) cb(null, [{ address: vetted.address, family: vetted.family }]);
-    else cb(null, vetted.address, vetted.family);
+    if (all) {
+      cb(
+        null,
+        vetted.map((entry) => ({ address: entry.address, family: entry.family }))
+      );
+    } else {
+      cb(null, vetted[0].address, vetted[0].family);
+    }
   };
 }
 
 /**
- * undici dispatcher whose connections go to `vetted` only. The request URL
- * keeps its hostname, so the Host header and TLS SNI/certificate validation
- * still use the original name.
+ * undici dispatcher whose connections go to one of `vetted` only. The
+ * request URL keeps its hostname, so the Host header and TLS SNI/certificate
+ * validation still use the original name.
  */
-export function createPinnedDispatcher(vetted: LookupAddress): Agent {
+export function createPinnedDispatcher(vetted: LookupAddress[]): Agent {
   return new Agent({ connect: { lookup: pinnedLookup(vetted) } });
 }

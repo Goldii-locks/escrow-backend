@@ -68,9 +68,9 @@ afterAll(async () => {
 });
 
 describe("webhook delivery DNS pinning (#862)", () => {
-  it("returns the vetted address from the delivery-time guard", async () => {
+  it("returns the vetted addresses from the delivery-time guard", async () => {
     const result = await assertDeliveryTargetAllowed("https://hooks.example.com/x", async () => [PUBLIC]);
-    expect(result).toEqual({ ok: true, address: PUBLIC });
+    expect(result).toEqual({ ok: true, addresses: [PUBLIC] });
   });
 
   it("never connects to loopback when the second lookup rebinds to 127.0.0.1", async () => {
@@ -110,7 +110,7 @@ describe("webhook delivery DNS pinning (#862)", () => {
 
 describe("pinnedLookup", () => {
   it("answers every hostname with the vetted address in both callback forms", async () => {
-    const lookup = pinnedLookup(PUBLIC);
+    const lookup = pinnedLookup([PUBLIC]);
     const single = await new Promise<[string, number | undefined]>((resolve) =>
       lookup("anything.example", {}, (_err, address, family) => resolve([address as string, family]))
     );
