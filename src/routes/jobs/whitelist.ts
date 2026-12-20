@@ -1,8 +1,6 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import {
-  Contract,
-  TransactionBuilder,
   Address,
   jobWhitelistRateLimit,
   whitelistUpdateRateLimit,
@@ -19,20 +17,16 @@ import {
   buildSimulationTx,
   truncateForLog,
 } from "./shared.js";
-import { config } from "../../config.js";
-import { classifySimError } from "./errors.js";
+import { classifySimError, SimError } from "./errors.js";
 import { rejectedRequestLogMeta } from "../../utils/log-redaction.js";
-import { getInclusionFee } from "../../utils/fee-helper.js";
 import type {
   NextFunction, UpdateWhitelistBody, WhitelistUpdateBody, WhitelistUpdateRequestBody,
 } from "./shared.js";
-import { whitelistCache ,
-  inFlightWhitelistRequests,
-  UNSIGNED_TX_TIMEOUT_S,
-} from "./caches.js";
+import { whitelistCache, inFlightWhitelistRequests } from "./caches.js";
 import { formatError } from "../../utils/format-error.js";
 import { requireKnownContract } from "../../middleware/known-contract.js";
 import { safeCacheSet } from "../../utils/cache.js";
+import { prepareUnsignedPayload } from "../../utils/soroban-call.js";
 
 /** True when `contractId` is the configured escrow factory. */
 function isFactory(contractId: string): boolean {
@@ -228,49 +222,47 @@ router.post(
     // verifying the contract and echoing the address list back like the bulk
     // form below does.
     if (isSingleTokenForm) {
+      // Unlike sourceAddress/adminAddress, `token` is the whitelisted
+      // contract's address — already public via GET /:contractId/whitelist,
+      // so masking it here buys no privacy and would only hide the detail
+      // that makes this log useful (#1126).
       logger.info("Processing whitelist update", { contractId, token, action });
 
       try {
-        const contract = new Contract(contractId);
-        const account = await server.getAccount(
-          adminAddress || process.env.DEPLOYER_ADDRESS || "",
-        );
         const methods = tokenWriteMethods(contractId);
         const method =
           action === "remove"
             ? methods.remove
             : methods.add;
 
-        const tx = new TransactionBuilder(account, {
-          fee: await getInclusionFee(server),
-          networkPassphrase: config.networkPassphrase,
-        })
-          .addOperation(
-            contract.call(
-              method,
-              new Address(adminAddress).toScVal(),
-              new Address(token).toScVal(),
-            ),
-          )
-          .setTimeout(UNSIGNED_TX_TIMEOUT_S)
-          .build();
+        // Shared build/prepare/fee-breakdown sequence (#1127); this route
+        // only needs the xdr, not the fee breakdown, so the rest of the
+        // payload is simply unused.
+        const payload = await prepareUnsignedPayload({
+          contractId,
+          method,
+          args: [new Address(adminAddress).toScVal(), new Address(token).toScVal()],
+          sourceAddress: adminAddress || process.env.DEPLOYER_ADDRESS || "",
+        });
 
-        const prepared = await server.prepareTransaction(tx);
-        const xdr = prepared.toXDR();
-
-        logger.info("Whitelist update transaction built", { contractId, token, action });
-        sendSuccess(res, { xdr });
+        logger.info("Whitelist update transaction built", {
+          contractId,
+          token,
+          action,
+        });
+        sendSuccess(res, { xdr: payload.xdr });
         return;
       } catch (err: unknown) {
-        const message = formatError(err);
-        const classifiedErr = classifySimError(message);
-        const classified = /account not found/i.test(message)
+        const rawMessage = err instanceof SimError ? err.rawError ?? err.message : formatError(err);
+        const classifiedErr =
+          err instanceof SimError ? { status: err.status, message: err.message } : classifySimError(rawMessage);
+        const classified = /account not found/i.test(rawMessage)
           ? "Internal server error"
           : classifiedErr.message;
         // classifySimError does not cover auth errors, and a missing *account*
         // is a server-side misconfiguration, not a missing job.
-        const unauthorized = /unauthorized|invalid authentication/i.test(message);
-        const accountMissing = /account not found/i.test(message);
+        const unauthorized = /unauthorized|invalid authentication/i.test(rawMessage);
+        const accountMissing = /account not found/i.test(rawMessage);
         const status = unauthorized ? 401 : accountMissing ? 500 : classifiedErr.status;
         if (status === 401) {
           logger.warn("Unauthorized request for whitelist update", { contractId });
@@ -282,7 +274,7 @@ router.post(
           sendError(res, 404, "Job not found");
           return;
         }
-        logger.error("Failed to update whitelist", { contractId, error: message });
+        logger.error("Failed to update whitelist", { contractId, error: rawMessage });
         sendError(res, status, classified);
         return;
       }

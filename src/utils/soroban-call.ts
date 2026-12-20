@@ -25,6 +25,8 @@ import type { xdr } from "@stellar/stellar-sdk";
 import { Server } from "@stellar/stellar-sdk/rpc";
 import { config } from "../config.js";
 import { rpcAllowHttp } from "./rpc-allow-http.js";
+import { getInclusionFee } from "./fee-helper.js";
+import { formatError } from "./format-error.js";
 
 // The Server below is bound to one URL for the process lifetime, so keep the
 // URL it was built with; getRpcUrl() reports exactly that one.
@@ -279,4 +281,103 @@ export async function prepareInvoke(
   } catch (err) {
     throw new InvokeError("prepare", err);
   }
+}
+
+/** The fee breakdown + signing-validity payload returned to the frontend. */
+export interface PreparedUnsignedTx {
+  xdr: string;
+  hash: string;
+  validUntil: number;
+  fee: { total: string; inclusion: string; resource: string };
+}
+
+export interface PrepareUnsignedPayloadParams {
+  contractId: string;
+  method: string;
+  args: xdr.ScVal[];
+  sourceAddress: string;
+  /**
+   * Optional per-stage hook for route-specific trace logging (#1127),
+   * called at each point one of the four previously-duplicated routes used
+   * to log. `meta` carries the stage-specific detail those routes logged
+   * alongside it (fee/timeout on "build").
+   */
+  onStage?: (
+    stage: "account" | "account-fetched" | "fee" | "build" | "prepare",
+    meta?: { fee?: string; timeout?: number },
+  ) => void;
+}
+
+function toSimError(err: unknown): SimError {
+  const rawError = formatError(err);
+  const { status, message, code, name } = classifySimError(rawError);
+  return new SimError(status, message, rawError, code, name);
+}
+
+/** Reads `maxTime` off a built transaction, falling back to now + timeout. */
+function unsignedTxValidUntilOf(tx: { timeBounds?: { maxTime: string } }): number {
+  const maxTime = Number(tx.timeBounds?.maxTime);
+  if (Number.isFinite(maxTime) && maxTime > 0) return maxTime;
+  return Math.floor(Date.now() / 1000) + config.unsignedTxTimeoutS;
+}
+
+/**
+ * Build-tx's full sequence (#1127): fetch the account, price the inclusion
+ * fee, build the transaction with the configured unsigned-tx timeout, call
+ * prepareTransaction, and compute the total/resource fee split, hash and
+ * signing-validity window. Previously duplicated, with drifting error
+ * handling and logging, across build-tx, partial-release, claim-auto-release
+ * and whitelist.
+ *
+ * Both RPC stages are wrapped so a failure comes out as a `SimError`, the
+ * same way a failed simulation already does in `simulateRead` — callers
+ * catch `err instanceof SimError` exactly as the rest of the routes do,
+ * instead of duck-typing a plain `{ status, message }` object (#1128).
+ */
+export async function prepareUnsignedPayload(
+  params: PrepareUnsignedPayloadParams,
+): Promise<PreparedUnsignedTx> {
+  const { contractId, method, args, sourceAddress, onStage } = params;
+
+  onStage?.("account");
+  let account: Account;
+  try {
+    account = await server.getAccount(sourceAddress);
+  } catch (err) {
+    throw toSimError(err);
+  }
+  onStage?.("account-fetched");
+
+  onStage?.("fee");
+  const inclusionFee = await getInclusionFee(server);
+
+  onStage?.("build", { fee: inclusionFee, timeout: config.unsignedTxTimeoutS });
+  const contract = new Contract(contractId);
+  const tx = new TransactionBuilder(account, {
+    fee: inclusionFee,
+    networkPassphrase: config.networkPassphrase,
+  })
+    .addOperation(contract.call(method, ...args))
+    .setTimeout(config.unsignedTxTimeoutS)
+    .build();
+
+  onStage?.("prepare");
+  let prepared;
+  try {
+    prepared = await server.prepareTransaction(tx);
+  } catch (err) {
+    throw toSimError(err);
+  }
+
+  const xdrOut = prepared.toXDR();
+  const totalFee = String(prepared.fee);
+  const resourceFee = String(
+    BigInt(totalFee) >= BigInt(inclusionFee) ? BigInt(totalFee) - BigInt(inclusionFee) : 0n,
+  );
+  return {
+    xdr: xdrOut,
+    hash: Buffer.from(prepared.hash()).toString("hex"),
+    validUntil: unsignedTxValidUntilOf(tx),
+    fee: { total: totalFee, inclusion: String(inclusionFee), resource: resourceFee },
+  };
 }
