@@ -2487,3 +2487,50 @@ paths:
           description: Subscription not found
         '503':
           description: Email notifications are not enabled
+
+  /api/evidence:
+    post:
+      summary: Store evidence content addressed by its SHA-256 digest
+      description: Requires an API key. Held in memory only (at most 1000 entries, oldest evicted first).
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+                  minLength: 1
+                  maxLength: 65536
+                contentType:
+                  type: string
+                  default: text/plain
+      responses:
+        '201':
+          description: Evidence stored; returns its sha256, contentType and storedAt
+        '400':
+          description: Invalid evidence payload
+        '401':
+          description: Missing or invalid API key
+
+  /api/evidence/{sha256}:
+    get:
+      summary: Fetch stored evidence by SHA-256 digest
+      parameters:
+        - name: sha256
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-fA-F0-9]{64}$'
+      responses:
+        '200':
+          description: The stored evidence
+        '400':
+          description: Invalid SHA-256 digest
+        '404':
+          description: Evidence not found
