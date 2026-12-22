@@ -722,7 +722,7 @@ async function deliverEventToSubscriber(
 
     lastError = `Attempt ${attempt}/${MAX_RETRIES} failed`;
     logger.warn("Webhook delivery failed", {
-      webhookUrl,
+      webhookUrl: redactWebhookUrl(webhookUrl),
       eventId: event.id,
       deliveryId,
       attempt,
@@ -965,7 +965,7 @@ export async function deliverWebhooks(
             subscriptionId: sub.id,
             eventId: event.id,
             deliveryId: result.deliveryId,
-            webhookUrl: sub.webhook_url,
+            webhookUrl: redactWebhookUrl(sub.webhook_url),
             status: result.status,
             durationMs: result.durationMs,
           });
@@ -980,7 +980,7 @@ export async function deliverWebhooks(
             subscriptionId: sub.id,
             eventId: event.id,
             deliveryId: result.deliveryId,
-            webhookUrl: sub.webhook_url,
+            webhookUrl: redactWebhookUrl(sub.webhook_url),
             status: result.status,
             errorCode: result.errorCode,
             durationMs: result.durationMs,
@@ -992,7 +992,7 @@ export async function deliverWebhooks(
               "Webhook subscription auto-disabled after repeated delivery failures",
               {
                 subscriptionId: sub.id,
-                webhookUrl: sub.webhook_url,
+                webhookUrl: redactWebhookUrl(sub.webhook_url),
                 consecutiveFailures: failure.consecutiveFailures,
                 disableAfter,
               },

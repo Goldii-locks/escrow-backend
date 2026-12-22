@@ -24,6 +24,7 @@ import { EVENT_TYPES } from "../indexer/event_type_filter.js";
 import { webhookFiltersSchema } from "../schemas/webhooks.js";
 import logger from "./logger.js";
 import { validateWebhookUrl } from "./webhook-url-guard.js";
+import { redactWebhookUrl } from "./log-redaction.js";
 import { config } from "../config.js";
 
 export const WEBHOOK_DISPATCHER_ROUTE_PREFIX = "/api/webhooks";
@@ -303,7 +304,8 @@ export function dispatchSubscribe(
       traceId,
       route,
       contractId: input.contract_id,
-      webhookUrl: input.webhook_url,
+      // Scheme and host only: path and query often carry the secret (#1138).
+      webhookUrl: redactWebhookUrl(input.webhook_url),
       error,
     });
     logger.debug("webhook_dispatcher subscribe response sent", {
@@ -407,7 +409,8 @@ export function dispatchUnsubscribe(
       traceId,
       route,
       contractId: input.contract_id,
-      webhookUrl: input.webhook_url,
+      // Scheme and host only: path and query often carry the secret (#1138).
+      webhookUrl: redactWebhookUrl(input.webhook_url),
       error,
     });
     logger.debug("webhook_dispatcher unsubscribe response sent", {
