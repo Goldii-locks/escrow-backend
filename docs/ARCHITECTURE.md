@@ -85,6 +85,7 @@ Legend:
 | `src/routes/client-errors.ts` | live | — |
 | `src/routes/csp-report.ts` | live | — |
 | `src/routes/disputes.ts` | live | — |
+| `src/routes/evidence.ts` | live | — |
 | `src/routes/jobs.ts` | live | — |
 | `src/routes/jobs/build-tx.ts` | live | — |
 | `src/routes/jobs/by-wallet.ts` | live | — |
