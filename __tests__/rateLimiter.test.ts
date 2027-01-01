@@ -78,7 +78,7 @@ describe("generalLimiter live configuration (#1049)", () => {
     const originalWindow = process.env.RATE_LIMIT_WINDOW_MS;
 
     beforeEach(() => {
-      // generalLimiter is disabled (limit 0) under NODE_ENV=test.
+      // Exercise the real limiter rather than its test-environment skip.
       process.env.NODE_ENV = "development";
     });
 

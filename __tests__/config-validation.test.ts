@@ -37,6 +37,14 @@ describe("numeric env validation (#624)", () => {
     expect(() => validateConfigAtStartup()).toThrow(/RATE_LIMIT_MAX/);
   });
 
+  it.each(["RATE_LIMIT_MAX", "RATE_LIMIT_MAX_STRICT"])(
+    "%s=0 fails startup instead of disabling requests",
+    (name) => {
+      process.env[name] = "0";
+      expect(() => validateConfigAtStartup()).toThrow(new RegExp(name));
+    },
+  );
+
   it("accepts valid overrides live without re-importing", () => {
     process.env.POLL_INTERVAL_MS = "5000";
     expect(config.pollIntervalMs).toBe(5000);

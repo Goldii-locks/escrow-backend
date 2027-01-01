@@ -229,10 +229,10 @@ export const config = {
     return readIntEnv("RATE_LIMIT_WINDOW_MS", 60000, 1);
   },
   get rateLimitMax(): number {
-    return readIntEnv("RATE_LIMIT_MAX", 100);
+    return readIntEnv("RATE_LIMIT_MAX", 100, 1);
   },
   get rateLimitMaxStrict(): number {
-    return readIntEnv("RATE_LIMIT_MAX_STRICT", 10);
+    return readIntEnv("RATE_LIMIT_MAX_STRICT", 10, 1);
   },
   get byWalletRateLimitMax(): number {
     return readIntEnv("BY_WALLET_RATE_LIMIT_MAX", 30, 1);

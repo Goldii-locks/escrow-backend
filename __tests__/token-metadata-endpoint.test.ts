@@ -3,8 +3,8 @@ import request from "supertest";
 import express from "express";
 import { Networks } from "@stellar/stellar-sdk";
 
-// The strict limiter is configured with max 0 under NODE_ENV=test, which
-// rejects every request; bypass it like the other route suites do.
+// Isolate the route behavior from rate-limit configuration, as the other route
+// suites do.
 jest.unstable_mockModule("../src/middleware/rateLimiter.js", () => ({
   strictLimiter: (_req: any, _res: any, next: any) => next(),
   walletLookupLimiter: (_req: any, _res: any, next: any) => next(),
