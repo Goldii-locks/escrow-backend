@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { getDb, getLastIndexedLedger } from "./indexer/db.js";
 import { getLastObservedLedgerLag, getLastSuccessfulPollAt } from "./indexer/poller.js";
 import { config } from "./config.js";
+import logger from "./utils/logger.js";
+import { redactUrlsInText } from "./utils/log-redaction.js";
 
 // ---------------------------------------------------------------------------
 // Readiness probe (#622)
@@ -18,6 +20,33 @@ import { config } from "./config.js";
 // The body carries ledger pointers and ages only — no secrets or wallet data.
 
 export type ReadinessFailingCheck = "database" | "poller" | "ledgerLag";
+
+const READINESS_WARNING_INTERVAL_MS = 60_000;
+const lastReadinessWarningAt = new Map<ReadinessFailingCheck, number>();
+
+function warnReadinessFailure(
+  failingCheck: ReadinessFailingCheck,
+  error: unknown,
+  nowMs: number,
+): void {
+  const previousWarningAt = lastReadinessWarningAt.get(failingCheck);
+  if (
+    previousWarningAt !== undefined &&
+    nowMs >= previousWarningAt &&
+    nowMs - previousWarningAt < READINESS_WARNING_INTERVAL_MS
+  ) {
+    return;
+  }
+
+  lastReadinessWarningAt.set(failingCheck, nowMs);
+  const message = error instanceof Error ? error.message : String(error);
+  // Error text can include credential-bearing endpoints or newlines from a
+  // dependency; redact URLs and keep it to one bounded log field.
+  logger.warn("Readiness check failed", {
+    failingCheck,
+    error: redactUrlsInText(message).replace(/[\r\n\t]+/g, " ").slice(0, 500),
+  });
+}
 
 export interface ReadinessStatus {
   status: "ready" | "not_ready";
@@ -42,7 +71,8 @@ export function checkReadiness(deps: ReadinessDeps): ReadinessStatus {
 
   try {
     deps.checkDatabase();
-  } catch {
+  } catch (error) {
+    warnReadinessFailure("database", error, now);
     return {
       status: "not_ready",
       lastIndexedLedger: null,
@@ -60,7 +90,8 @@ export function checkReadiness(deps: ReadinessDeps): ReadinessStatus {
   try {
     ledger = deps.getLastIndexedLedger();
     ledgerLag = deps.getLastObservedLedgerLag?.() ?? null;
-  } catch {
+  } catch (error) {
+    warnReadinessFailure("database", error, now);
     return {
       status: "not_ready",
       lastIndexedLedger: null,
