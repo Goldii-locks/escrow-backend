@@ -1,5 +1,6 @@
 import request from "supertest";
 import express from "express";
+import logger from "../src/utils/logger.js";
 import {
   checkReadiness,
   readinessHandler,
@@ -62,6 +63,67 @@ describe("readiness probe (#622)", () => {
     );
     expect(result.status).toBe("not_ready");
     expect(result.failingCheck).toBe("database");
+    expect(result).not.toHaveProperty("error");
+  });
+
+  it("logs sanitized readiness failures once per failing check per minute", () => {
+    const warn = jest.spyOn(logger, "warn").mockImplementation(() => logger);
+    const nowMs = 0;
+    const failDatabase = (at: number, message: string) =>
+      checkReadiness(
+        deps({
+          nowMs: at,
+          checkDatabase: () => {
+            throw new Error(message);
+          },
+        }),
+      );
+
+    try {
+      const first = failDatabase(
+        nowMs,
+        "connect failed at https://user:password@rpc.example/path?key=secret",
+      );
+      expect(first).toEqual({
+        status: "not_ready",
+        lastIndexedLedger: null,
+        lastSuccessfulPollAgeMs: null,
+        ledgerLag: null,
+        failingCheck: "database",
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenLastCalledWith("Readiness check failed", {
+        failingCheck: "database",
+        error: "connect failed at https://rpc.example",
+      });
+
+      failDatabase(nowMs + 30_000, "another database failure");
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      failDatabase(nowMs + 60_000, "database failure after the window");
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      const failedLedgerRead = checkReadiness(
+        deps({
+          nowMs: nowMs + 120_000,
+          getLastIndexedLedger: () => {
+            throw new Error("sqlite read failed");
+          },
+        }),
+      );
+      expect(failedLedgerRead).toMatchObject({
+        status: "not_ready",
+        failingCheck: "database",
+      });
+      expect(failedLedgerRead).not.toHaveProperty("error");
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenLastCalledWith("Readiness check failed", {
+        failingCheck: "database",
+        error: "sqlite read failed",
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("stale poller surfaces as not_ready naming the poller check", () => {
