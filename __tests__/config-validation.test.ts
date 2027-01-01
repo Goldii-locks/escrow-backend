@@ -47,6 +47,25 @@ describe("numeric env validation (#624)", () => {
     expect(config.pollIntervalMs).toBe(15000);
   });
 
+  it.each([
+    ["whitespace-only", "  ", 100],
+    ["surrounding whitespace", " 5 ", 5],
+  ])("normalizes %s decimal input", (_label, value, expected) => {
+    process.env.RATE_LIMIT_MAX = value;
+    expect(config.rateLimitMax).toBe(expected);
+  });
+
+  it.each(["0x10", "1e3"])("rejects non-decimal integer input %s", (value) => {
+    process.env.RATE_LIMIT_MAX = value;
+    expect(() => config.rateLimitMax).toThrow(/RATE_LIMIT_MAX/);
+  });
+
+  it("skips a blank primary value before reading a legacy integer alias", () => {
+    process.env.INDEXER_RUNNER_FAILURE_THRESHOLD = "  ";
+    process.env.POLLER_FAILURE_THRESHOLD = "7";
+    expect(config.indexerRunnerFailureThreshold).toBe(7);
+  });
+
   it("SUBMIT_RATE_MAX=abc fails startup naming the variable (#873)", () => {
     void submitRateLimit; // module import registers the SUBMIT_RATE prefix
     process.env.SUBMIT_RATE_MAX = "abc";

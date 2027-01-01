@@ -24,8 +24,16 @@ const intSchema = z.coerce.number().int();
 
 export function readIntEnv(name: string, fallback: number, min = 0, max = Infinity): number {
   const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  const parsed = intSchema.safeParse(raw);
+  if (raw === undefined) return fallback;
+  const normalized = raw.trim();
+  if (normalized === "") return fallback;
+  if (!/^-?\d+$/.test(normalized)) {
+    throw new Error(
+      `Invalid numeric environment variable ${name}=${JSON.stringify(raw)}: ` +
+        `expected an integer (default ${fallback})`,
+    );
+  }
+  const parsed = intSchema.safeParse(normalized);
   const value = parsed.success ? parsed.data : NaN;
   if (!parsed.success || !Number.isFinite(value)) {
     throw new Error(
@@ -52,7 +60,7 @@ export function readIntEnv(name: string, fallback: number, min = 0, max = Infini
 function readFirstIntEnv(names: string[], fallback: number, min = 0, max = Infinity): number {
   for (const name of names) {
     const raw = process.env[name];
-    if (raw !== undefined && raw !== "") return readIntEnv(name, fallback, min, max);
+    if (raw !== undefined && raw.trim() !== "") return readIntEnv(name, fallback, min, max);
   }
   return fallback;
 }
