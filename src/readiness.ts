@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { getDb, getLastIndexedLedger } from "./indexer/db.js";
 import { getLastObservedLedgerLag, getLastSuccessfulPollAt } from "./indexer/poller.js";
 import { config } from "./config.js";
+import { isShuttingDown } from "./shutdown.js";
 
 // ---------------------------------------------------------------------------
 // Readiness probe (#622)
@@ -17,7 +18,7 @@ import { config } from "./config.js";
 //
 // The body carries ledger pointers and ages only — no secrets or wallet data.
 
-export type ReadinessFailingCheck = "database" | "poller" | "ledgerLag";
+export type ReadinessFailingCheck = "database" | "poller" | "ledgerLag" | "shutdown";
 
 export interface ReadinessStatus {
   status: "ready" | "not_ready";
@@ -32,6 +33,7 @@ export interface ReadinessDeps {
   getLastSuccessfulPollAt: () => number | null;
   getLastIndexedLedger: () => number;
   getLastObservedLedgerLag?: () => number | null;
+  isShuttingDown?: () => boolean;
   maxPollAgeMs: number;
   maxLedgerLag?: number;
   nowMs?: number;
@@ -39,6 +41,16 @@ export interface ReadinessDeps {
 
 export function checkReadiness(deps: ReadinessDeps): ReadinessStatus {
   const now = deps.nowMs ?? Date.now();
+
+  if (deps.isShuttingDown?.()) {
+    return {
+      status: "not_ready",
+      lastIndexedLedger: null,
+      lastSuccessfulPollAgeMs: null,
+      ledgerLag: null,
+      failingCheck: "shutdown",
+    };
+  }
 
   try {
     deps.checkDatabase();
@@ -105,6 +117,7 @@ const defaultDeps: ReadinessDeps = {
   getLastSuccessfulPollAt,
   getLastIndexedLedger,
   getLastObservedLedgerLag,
+  isShuttingDown,
   get maxPollAgeMs() {
     return config.readyMaxPollAgeMs;
   },

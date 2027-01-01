@@ -1,9 +1,11 @@
 import { jest } from "@jest/globals";
 import express from "express";
 import type { AddressInfo } from "net";
+import { readinessHandler } from "../src/readiness.js";
 import {
   shutdown,
   closeHttpServer,
+  isShuttingDown,
   registerShutdownHandlers,
   handleUncaughtException,
   type ShutdownDeps,
@@ -139,6 +141,29 @@ describe("registerShutdownHandlers (#950)", () => {
       expect(d.closeServer).toHaveBeenCalledTimes(1);
       expect(d.closeDb).toHaveBeenCalledTimes(1);
       expect(d.exit).toHaveBeenCalledWith(0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("marks the process unready as soon as SIGTERM starts draining", () => {
+    const d = deps({
+      closeServer: jest.fn(() => new Promise<void>(() => {})),
+    });
+    const { sigterm, cleanup } = register(d);
+    try {
+      expect(isShuttingDown()).toBe(false);
+      sigterm();
+      expect(isShuttingDown()).toBe(true);
+      const response = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn(),
+      };
+      readinessHandler({} as any, response as any);
+      expect(response.status).toHaveBeenCalledWith(503);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ failingCheck: "shutdown" }),
+      );
     } finally {
       cleanup();
     }

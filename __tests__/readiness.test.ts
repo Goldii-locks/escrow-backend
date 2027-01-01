@@ -52,6 +52,24 @@ describe("readiness probe (#622)", () => {
     expect(result.ledgerLag).toBe(121);
   });
 
+  it("reports shutdown as not ready without probing dependencies", () => {
+    const result = checkReadiness(
+      deps({
+        isShuttingDown: () => true,
+        checkDatabase: () => {
+          throw new Error("database should not be probed during shutdown");
+        },
+      }),
+    );
+    expect(result).toEqual({
+      status: "not_ready",
+      lastIndexedLedger: null,
+      lastSuccessfulPollAgeMs: null,
+      ledgerLag: null,
+      failingCheck: "shutdown",
+    });
+  });
+
   it("DB failure surfaces as not_ready naming the database check", () => {
     const result = checkReadiness(
       deps({
