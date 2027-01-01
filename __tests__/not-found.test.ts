@@ -1,7 +1,7 @@
 import request from "supertest";
 
-// The general /api limiter rejects everything under NODE_ENV=test (max 0), so
-// load the app as in development to reach the catch-all route.
+// Load as development to exercise the normal limiter path instead of its
+// test-environment skip while reaching the catch-all route.
 const originalNodeEnv = process.env.NODE_ENV;
 process.env.NODE_ENV = "development";
 const { createApp } = await import("../src/app.js");
