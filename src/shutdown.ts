@@ -37,6 +37,12 @@ export async function shutdown(deps: ShutdownDeps, exitCode = 0): Promise<void> 
 
 /** Set by registerShutdownHandlers so a crash can reuse the graceful drain. */
 let triggerShutdown: ((reason: string, exitCode: number) => void) | null = null;
+let shuttingDown = false;
+
+/** Whether this process has started its graceful shutdown drain. */
+export function isShuttingDown(): boolean {
+  return shuttingDown;
+}
 
 /**
  * Resuming after an uncaught exception is unsafe (#867): log it, run the
@@ -69,10 +75,12 @@ export function registerShutdownHandlers(
   server: Server,
   overrides?: Partial<ShutdownDeps>,
 ): void {
-  let shuttingDown = false;
+  shuttingDown = false;
+  let handlersStartedShutdown = false;
 
   const run = (signal: string, exitCode = 0): void => {
-    if (shuttingDown) return;
+    if (handlersStartedShutdown) return;
+    handlersStartedShutdown = true;
     shuttingDown = true;
     logger.info("Shutdown signal received – draining", { signal });
 

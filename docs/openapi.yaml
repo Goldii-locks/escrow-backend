@@ -93,7 +93,7 @@ components:
           description: Chain head minus the last stored ledger observed by the last poll (#893).
         failingCheck:
           type: string
-          enum: [database, poller, ledgerLag]
+          enum: [database, poller, ledgerLag, shutdown]
 
     ApiError:
       type: object
